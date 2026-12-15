@@ -1,0 +1,7 @@
+suite,dataset,model,metric,value,unit,samples
+action_extraction_groq_llm,action_items_gold,openai/gpt-oss-120b,precision,0.8,score,5
+action_extraction_groq_llm,action_items_gold,openai/gpt-oss-120b,recall,1.0,score,5
+action_extraction_groq_llm,action_items_gold,openai/gpt-oss-120b,f1,0.8889,score,5
+action_extraction_groq_llm,action_items_gold,openai/gpt-oss-120b,assignee_accuracy,1.0,ratio,5
+action_extraction_groq_llm,action_items_gold,openai/gpt-oss-120b,deadline_accuracy,0.6667,ratio,5
+action_extraction_groq_llm,action_items_gold,openai/gpt-oss-120b,avg_latency_ms,998.21,ms,5

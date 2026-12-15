@@ -1,0 +1,11 @@
+{
+  "baseModel": "sentence-transformers/all-MiniLM-L6-v2",
+  "outputDir": "training/checkpoints/meetmind-action-classifier-v1",
+  "trainData": "training/configs/action_utterances_train.jsonl",
+  "evalGold": "evaluation/configs/action_items_gold.jsonl",
+  "seed": 42,
+  "epochs": 6,
+  "batchSize": 8,
+  "learningRate": 3e-5,
+  "maxLength": 96
+}

@@ -55,7 +55,7 @@ def run_action_extraction_benchmark(
     if use_groq:
         from app.config import settings
         from app.services.llm_service import build_llm
-        from app.services.text_utils import content_to_text, parse_json_response
+        from app.services.text_utils import content_to_text
 
         llm = build_llm(temperature=0.0)
         model_name = settings.groq_model
@@ -70,9 +70,15 @@ def run_action_extraction_benchmark(
         if llm is not None:
             prompt = (
                 "Extract explicit action items as JSON {\"actionItems\": [{\"task\": str, \"assignee\": str|null, \"dueDate\": str|null}]}. "
-                "Never invent owners or dates.\n\nTranscript:\n" + transcript[:4000]
+                "Never invent owners or dates. Return only valid JSON.\n\nTranscript:\n" + transcript[:4000]
             )
-            parsed = parse_json_response(content_to_text(llm.invoke(prompt).content)) or {}
+            raw = content_to_text(llm.invoke(prompt).content).strip()
+            raw = re.sub(r"^```json\s*|\s*```$", "", raw, flags=re.IGNORECASE).strip()
+            try:
+                parsed = json.loads(raw)
+            except Exception:
+                m = re.search(r"\{.*\}", raw, re.DOTALL)
+                parsed = json.loads(m.group(0)) if m else {}
             pred_items = parsed.get("actionItems") or []
         else:
             pred_items = _rule_extract(transcript)

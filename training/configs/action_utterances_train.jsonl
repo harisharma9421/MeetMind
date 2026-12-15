@@ -1,0 +1,30 @@
+{"text": "We need to migrate the authentication tokens to Redis-free PostgreSQL sessions by Friday.", "label": 1}
+{"text": "Priya will share the finalized Q4 product roadmap before Tuesday afternoon.", "label": 1}
+{"text": "Amit agreed to prepare the migration script and verify rollback safety tomorrow.", "label": 1}
+{"text": "Good morning everyone, thanks for joining a few minutes early today.", "label": 0}
+{"text": "The audio quality sounded much clearer compared to last week's call.", "label": 0}
+{"text": "Please update the sprint board tickets with realistic estimates before standup.", "label": 1}
+{"text": "Rahul must send the security audit summary to the compliance team by Monday.", "label": 1}
+{"text": "That background noise happened because my window was open during the rain.", "label": 0}
+{"text": "Can everyone see the architecture diagram I just shared on screen?", "label": 0}
+{"text": "Neha will benchmark Whisper tiny and base models on clean audio samples.", "label": 1}
+{"text": "Let us pause here and revisit those design mockups once feedback arrives.", "label": 0}
+{"text": "Vikram needs to review the pull request and merge the SRT subtitle exporter.", "label": 1}
+{"text": "I really enjoyed the product demo earlier this morning, great energy team.", "label": 0}
+{"text": "Assign the ChromaDB reindex bug fix to Karthik with high priority.", "label": 1}
+{"text": "We spent twenty minutes discussing conference travel dates for next year.", "label": 0}
+{"text": "Sanjay will draft the release notes and post them in the workspace channel.", "label": 1}
+{"text": "No further questions on my side, let us wrap up early if possible.", "label": 0}
+{"text": "Deepak has to configure PostgreSQL backups before Friday evening.", "label": 1}
+{"text": "The coffee machine in the third floor pantry is being repaired today.", "label": 0}
+{"text": "Action item for Ananya: validate Hindi audio samples using PyAV decoder.", "label": 1}
+{"text": "Validation check: ensure CSV formula escaping tests pass in backend CI.", "label": 1}
+{"text": "I think the new typography looks cleaner on smaller laptop displays.", "label": 0}
+{"text": "Maya should schedule a follow-up customer interview for next Wednesday.", "label": 1}
+{"text": "We noticed a minor network spike around noon yesterday during testing.", "label": 0}
+{"text": "Hold off on billing changes until legal confirms the updated terms.", "label": 0}
+{"text": "Karan will write unit tests covering cooperative job cancellation.", "label": 1}
+{"text": "Everything looks aligned on our timeline so far, happy to see the progress.", "label": 0}
+{"text": "Make sure to revoke stale temporary upload files when meetings are deleted.", "label": 1}
+{"text": "Just checking if anyone else noticed lag on the video screen share.", "label": 0}
+{"text": "Divya needs to publish the API documentation updates before the demo.", "label": 1}

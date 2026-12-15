@@ -75,7 +75,7 @@ export function JobsPage() {
       <PageHeader
         eyebrow="ASYNC ORCHESTRATION"
         title="Background jobs"
-        description="Persistent transcription, diarization, summarization, and indexing job history powered by PostgreSQL and BullMQ."
+        description="Persistent transcription, diarization, summarization, and indexing job history backed by PostgreSQL."
         action={
           <Button variant="secondary" size="sm" onClick={load} loading={loading}>
             <RefreshCw size={14} /> Refresh

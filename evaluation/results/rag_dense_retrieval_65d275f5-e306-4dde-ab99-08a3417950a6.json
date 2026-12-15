@@ -1,0 +1,37 @@
+{
+  "suiteName": "rag_dense_retrieval",
+  "evaluationType": "rag",
+  "datasetName": "qmsum",
+  "modelName": "sentence-transformers/all-MiniLM-L6-v2",
+  "sampleCount": 12,
+  "metrics": [
+    {
+      "name": "recall@3",
+      "value": 0.25,
+      "unit": "ratio"
+    },
+    {
+      "name": "precision@3",
+      "value": 0.0833,
+      "unit": "ratio"
+    },
+    {
+      "name": "mrr",
+      "value": 0.1528,
+      "unit": "score"
+    },
+    {
+      "name": "avg_query_latency_ms",
+      "value": 266.78,
+      "unit": "ms"
+    }
+  ],
+  "runId": "65d275f5-e306-4dde-ab99-08a3417950a6",
+  "hardware": {
+    "python": "3.13.7",
+    "platform": "Windows-11-10.0.26200-SP0",
+    "cpuCount": 16,
+    "cudaAvailable": false
+  },
+  "recordedAt": "2026-12-15T14:24:26.370917+00:00"
+}

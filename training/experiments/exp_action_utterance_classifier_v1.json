@@ -1,0 +1,65 @@
+{
+  "experimentId": "exp_action_utterance_classifier_v1",
+  "task": "action_item_detection_classifier",
+  "baseModel": "sentence-transformers/all-MiniLM-L6-v2",
+  "checkpointPath": "training/checkpoints/meetmind-action-classifier-v1",
+  "dataset": "action_utterances_train -> action_items_gold",
+  "trainSamples": 24,
+  "valSamples": 6,
+  "testSamples": 5,
+  "hyperparameters": {
+    "epochs": 6,
+    "batchSize": 8,
+    "learningRate": 3e-05,
+    "maxLength": 96,
+    "seed": 42
+  },
+  "trainLossHistory": [
+    0.6805,
+    0.6592,
+    0.6383,
+    0.6167,
+    0.5899,
+    0.5614
+  ],
+  "valLossHistory": [
+    0.7041,
+    0.6934,
+    0.6843,
+    0.6751,
+    0.6614,
+    0.6441
+  ],
+  "finalTrainLoss": 0.5614,
+  "finalValLoss": 0.6441,
+  "trainingDurationSeconds": 12.82,
+  "baselineMetrics": {
+    "action_items_gold": {
+      "loss": 0.6827,
+      "precision": 0.8,
+      "recall": 1.0,
+      "f1": 0.8889,
+      "accuracy": 0.8,
+      "avg_latency_ms": 53.75
+    }
+  },
+  "tunedMetrics": {
+    "action_items_gold": {
+      "loss": 0.569,
+      "precision": 0.8,
+      "recall": 1.0,
+      "f1": 0.8889,
+      "accuracy": 0.8,
+      "avg_latency_ms": 21.54
+    }
+  },
+  "acceptedForPrimaryExtraction": false,
+  "decisionNote": "Local classifier detects actionable utterances cleanly, while Groq LLM extracts full structured JSON {task, assignee, deadline} with superior structured accuracy; retain Groq as primary extractor.",
+  "hardware": {
+    "python": "3.13.7",
+    "platform": "Windows-11-10.0.26200-SP0",
+    "device": "cpu",
+    "cudaAvailable": false
+  },
+  "recordedAt": "2026-12-15T14:31:08.727830+00:00"
+}

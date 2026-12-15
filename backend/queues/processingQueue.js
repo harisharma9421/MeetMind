@@ -1,69 +1,67 @@
-import { Queue } from 'bullmq';
-import { checkRedisHealth, createRedisConnection } from '../config/redis.js';
 import * as jobModel from '../models/jobModel.js';
+import { query } from '../config/db.js';
 import { publishJobEvent } from '../services/jobEvents.js';
-import { httpError } from '../utils/httpError.js';
 
-export const TRANSCRIPTION_QUEUE = 'meetmind-transcription';
-export const AI_QUEUE = 'meetmind-ai';
+let runnerFn = null;
+const activeJobs = new Set();
+const pendingQueue = [];
 
-let transcriptionQueue = null;
-let aiQueue = null;
-let inlineRunner = null;
-
-export function registerInlineRunner(runnerFn) {
-  inlineRunner = runnerFn;
+export function registerJobRunner(fn) {
+  runnerFn = fn;
+  drainQueue();
 }
 
-function queueConnection() {
-  return createRedisConnection({ maxRetriesPerRequest: null });
+function concurrencyLimit() {
+  return Math.max(1, Number(process.env.JOB_CONCURRENCY) || 2);
 }
 
-export function getQueues() {
-  if (!transcriptionQueue) {
-    transcriptionQueue = new Queue(TRANSCRIPTION_QUEUE, {
-      connection: queueConnection(),
+function drainQueue() {
+  if (!runnerFn) return;
+  const limit = concurrencyLimit();
+  while (activeJobs.size < limit && pendingQueue.length > 0) {
+    const job = pendingQueue.shift();
+    if (!job || activeJobs.has(job.id)) continue;
+    activeJobs.add(job.id);
+    setImmediate(() => {
+      Promise.resolve(runnerFn(job))
+        .catch(() => {})
+        .finally(() => {
+          activeJobs.delete(job.id);
+          drainQueue();
+        });
     });
-    transcriptionQueue.on('error', () => {});
   }
-  if (!aiQueue) {
-    aiQueue = new Queue(AI_QUEUE, {
-      connection: queueConnection(),
-    });
-    aiQueue.on('error', () => {});
-  }
-  return { transcriptionQueue, aiQueue };
 }
 
 export async function getQueueMetrics() {
-  const redis = await checkRedisHealth();
-  if (redis.status !== 'ok') {
-    return {
-      redis,
-      bullmq: 'unavailable',
-      queues: {},
-    };
-  }
   try {
-    const { transcriptionQueue: tq, aiQueue: aq } = getQueues();
-    const [tCounts, aCounts] = await Promise.all([
-      tq.getJobCounts('waiting', 'active', 'completed', 'failed', 'delayed'),
-      aq.getJobCounts('waiting', 'active', 'completed', 'failed', 'delayed'),
-    ]);
+    const { rows } = await query(
+      `SELECT status, COUNT(*)::int AS count
+         FROM processing_jobs
+        WHERE status IN ('queued', 'processing', 'completed', 'failed', 'cancelled')
+        GROUP BY status`,
+    );
+    const counts = { waiting: 0, active: 0, completed: 0, failed: 0, cancelled: 0 };
+    for (const r of rows) {
+      if (r.status === 'queued') counts.waiting = r.count;
+      else if (r.status === 'processing') counts.active = r.count;
+      else if (r.status in counts) counts[r.status] = r.count;
+    }
     return {
-      redis,
-      bullmq: 'ok',
-      queues: {
-        [TRANSCRIPTION_QUEUE]: tCounts,
-        [AI_QUEUE]: aCounts,
-      },
+      mode: 'postgresql-local',
+      status: 'ok',
+      inFlight: activeJobs.size,
+      pendingInMemory: pendingQueue.length,
+      counts,
     };
   } catch (error) {
     return {
-      redis,
-      bullmq: 'unavailable',
+      mode: 'postgresql-local',
+      status: 'unavailable',
       error: error.message,
-      queues: {},
+      inFlight: activeJobs.size,
+      pendingInMemory: pendingQueue.length,
+      counts: {},
     };
   }
 }
@@ -82,12 +80,12 @@ export async function enqueueBackgroundJob({
     requestedBy,
     jobType,
     idempotencyKey,
-    stageLabel: 'Queued for background processing',
+    stageLabel: 'Queued for local async processing',
     payload,
   });
 
   if (deduplicated) {
-    return { job, deduplicated: true };
+    return { job, deduplicated: true, mode: 'postgresql-local' };
   }
 
   publishJobEvent({
@@ -98,75 +96,20 @@ export async function enqueueBackgroundJob({
     status: 'queued',
     stage: 'queued',
     progress: 0,
-    message: 'Job queued',
+    message: 'Job queued in PostgreSQL',
   });
 
-  const maxAttempts = Math.max(1, Number(process.env.JOB_MAX_ATTEMPTS) || 3);
-  const useInline = process.env.JOB_QUEUE_MODE === 'inline';
-
-  const redisHealth = useInline ? { status: 'inline' } : await checkRedisHealth();
-  if (redisHealth.status !== 'ok') {
-    if (useInline && inlineRunner) {
-      void inlineRunner(job);
-      return { job, deduplicated: false, mode: 'inline' };
-    }
-    await jobModel.updateJobProgress(job.id, {
-      status: 'failed',
-      stageLabel: 'Queue unavailable',
-      errorMessage: 'Redis background queue is unavailable. Start Redis (e.g. docker compose up -d redis).',
-      completed: true,
-    });
-    publishJobEvent({
-      jobId: job.id,
-      meetingId: job.meeting_id,
-      workspaceId: job.workspace_id,
-      status: 'failed',
-      stage: 'queue_error',
-      progress: 0,
-      message: 'Redis background queue is unavailable.',
-    });
-    throw httpError(503, 'Background job queue (Redis) is unavailable. Start Redis and try again.');
-  }
-
-  const isHeavyMedia = ['media_validation', 'transcription', 'diarization'].includes(jobType);
-  const { transcriptionQueue: tq, aiQueue: aq } = getQueues();
-  const targetQueue = isHeavyMedia ? tq : aq;
-
-  const bullJob = await targetQueue.add(
-    jobType,
-    { jobId: job.id, workspaceId, meetingId, requestedBy, jobType, payload },
-    {
-      jobId: `mm-${job.id}`,
-      attempts: maxAttempts,
-      backoff: { type: 'exponential', delay: 3000 },
-      removeOnComplete: { count: 200 },
-      removeOnFail: { count: 200 },
-    },
-  );
-
-  const updated = await jobModel.attachQueueJobId(job.id, bullJob.id);
-  return { job: updated || job, deduplicated: false, mode: 'bullmq' };
+  pendingQueue.push(job);
+  drainQueue();
+  return { job, deduplicated: false, mode: 'postgresql-local' };
 }
 
 export async function cancelBackgroundJob(job) {
   const cancelled = await jobModel.cancelJob(job.id, job.workspace_id);
   if (!cancelled) return null;
 
-  if (job.queue_job_id) {
-    try {
-      const { transcriptionQueue: tq, aiQueue: aq } = getQueues();
-      const q = ['media_validation', 'transcription', 'diarization'].includes(job.job_type) ? tq : aq;
-      const bullJob = await q.getJob(job.queue_job_id);
-      if (bullJob) {
-        const state = await bullJob.getState();
-        if (state === 'waiting' || state === 'delayed') {
-          await bullJob.remove();
-        }
-      }
-    } catch {
-      // Cooperative cancellation flag in PostgreSQL handles active jobs.
-    }
-  }
+  const idx = pendingQueue.findIndex((item) => item.id === cancelled.id);
+  if (idx !== -1) pendingQueue.splice(idx, 1);
 
   publishJobEvent({
     jobId: cancelled.id,

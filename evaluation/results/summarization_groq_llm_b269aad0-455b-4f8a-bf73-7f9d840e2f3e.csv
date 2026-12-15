@@ -1,0 +1,7 @@
+suite,dataset,model,metric,value,unit,samples
+summarization_groq_llm,dialogsum_norm,openai/gpt-oss-120b,rouge1,0.3796,f1,5
+summarization_groq_llm,dialogsum_norm,openai/gpt-oss-120b,rouge2,0.1216,f1,5
+summarization_groq_llm,dialogsum_norm,openai/gpt-oss-120b,rougeL,0.2487,f1,5
+summarization_groq_llm,dialogsum_norm,openai/gpt-oss-120b,semantic_similarity,0.6286,score,5
+summarization_groq_llm,dialogsum_norm,openai/gpt-oss-120b,lexical_grounding,0.497,ratio,5
+summarization_groq_llm,dialogsum_norm,openai/gpt-oss-120b,avg_latency_ms,1163.34,ms,5

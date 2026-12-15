@@ -1,0 +1,13 @@
+{
+  "datasetKey": "qmsum",
+  "repoId": "pszemraj/qmsum-cleaned",
+  "config": "no-prefix",
+  "split": "validation",
+  "revision": "default",
+  "license": "Apache-2.0",
+  "sourceUrl": "https://huggingface.co/datasets/pszemraj/qmsum-cleaned",
+  "sampleCount": 12,
+  "recordsPath": "raw/qmsum/validation/records.jsonl",
+  "sha256": "e761e23eebd7a92f25568def82b94404509bbdc9ebf05059a53832ebed8ff8b9",
+  "downloadedAt": "2026-12-15T14:14:40.983085+00:00"
+}

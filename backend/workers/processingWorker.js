@@ -1,17 +1,15 @@
-import { Worker } from 'bullmq';
-import { checkRedisHealth, createRedisConnection } from '../config/redis.js';
 import { resolveStoredFile } from '../config/paths.js';
 import * as aiClient from '../services/aiClient.js';
 import * as jobModel from '../models/jobModel.js';
 import * as meetingModel from '../models/meetingModel.js';
 import * as collaborationModel from '../models/collaborationModel.js';
 import { publishJobEvent } from '../services/jobEvents.js';
-import { AI_QUEUE, registerInlineRunner, TRANSCRIPTION_QUEUE } from '../queues/processingQueue.js';
+import { registerJobRunner } from '../queues/processingQueue.js';
 import { asStringList } from '../utils/validators.js';
 
 const NOT_SPECIFIED = 'Not specified';
 
-let workers = [];
+let workerStarted = false;
 
 async function isCancelled(jobId) {
   const row = await jobModel.findJobById(jobId);
@@ -243,46 +241,41 @@ export async function executeJobRecord(job, attemptsMade = 0) {
   }
 }
 
-export async function startWorkers() {
-  registerInlineRunner((job) => executeJobRecord(job, 1).catch(() => {}));
-
-  const redis = await checkRedisHealth();
-  if (redis.status !== 'ok') {
-    console.warn('Redis unavailable; BullMQ workers did not start. Start Redis for durable queues.');
-    return { started: false, reason: redis.error || 'Redis unavailable' };
+async function runWithRetries(job) {
+  const maxAttempts = Math.max(1, Number(process.env.JOB_MAX_ATTEMPTS) || 3);
+  for (let attempt = 1; attempt <= maxAttempts; attempt += 1) {
+    if (await isCancelled(job.id)) return { cancelled: true };
+    try {
+      return await executeJobRecord(job, attempt);
+    } catch (error) {
+      const transient = !/not found|does not match|empty|unsupported|consent/i.test(error.message || '');
+      if (!transient || attempt >= maxAttempts) {
+        return { failed: true, error: error.message };
+      }
+      const delayMs = Math.min(1000 * 2 ** (attempt - 1), 8000);
+      await jobModel.updateJobProgress(job.id, {
+        status: 'queued',
+        stageLabel: `Retry ${attempt}/${maxAttempts} scheduled`,
+        attempts: attempt,
+      });
+      await new Promise((r) => setTimeout(r, delayMs));
+    }
   }
+  return { failed: true };
+}
 
-  if (workers.length > 0) return { started: true, count: workers.length };
-
-  const transcriptionConc = Math.max(1, Number(process.env.TRANSCRIPTION_WORKER_CONCURRENCY) || 1);
-  const aiConc = Math.max(1, Number(process.env.AI_WORKER_CONCURRENCY) || 1);
-
-  const processor = async (bullJob) => {
-    const jobRow = await jobModel.findJobById(bullJob.data.jobId);
-    if (!jobRow) return;
-    return executeJobRecord(jobRow, (bullJob.attemptsMade || 0) + 1);
-  };
-
-  const tWorker = new Worker(TRANSCRIPTION_QUEUE, processor, {
-    connection: createRedisConnection({ maxRetriesPerRequest: null }),
-    concurrency: transcriptionConc,
-  });
-  const aWorker = new Worker(AI_QUEUE, processor, {
-    connection: createRedisConnection({ maxRetriesPerRequest: null }),
-    concurrency: aiConc,
-  });
-
-  tWorker.on('error', (err) => console.error('Transcription worker error:', err.message));
-  aWorker.on('error', (err) => console.error('AI worker error:', err.message));
-
-  workers = [tWorker, aWorker];
-  console.log(`BullMQ workers active (transcription=${transcriptionConc}, ai=${aiConc}).`);
-  return { started: true, count: workers.length };
+export async function startWorkers() {
+  registerJobRunner(runWithRetries);
+  workerStarted = true;
+  const concurrency = Math.max(1, Number(process.env.JOB_CONCURRENCY) || 2);
+  console.log(`PostgreSQL local async runner active (concurrency=${concurrency}).`);
+  return { started: true, mode: 'postgresql-local', concurrency };
 }
 
 export function getWorkerHealth() {
   return {
-    activeWorkers: workers.length,
-    running: workers.some((w) => w.isRunning()),
+    mode: 'postgresql-local',
+    activeWorkers: workerStarted ? 1 : 0,
+    running: workerStarted,
   };
 }

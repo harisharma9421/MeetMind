@@ -10,17 +10,29 @@ Pipeline used by MeetMind:
 7. Groq writes an answer from those chunks rather than from general knowledge.
 """
 
+import hashlib
 from app.config import settings
 from app.db import fetch_one, parse_uuid
 from app.errors import ServiceError
 from app.services.text_utils import iso_date
 
 _vectorstore = None
+_vectorstore_model_key = None
+
+
+def collection_name_for_model(model_name: str) -> str:
+    default_model = "sentence-transformers/all-MiniLM-L6-v2"
+    cleaned = (model_name or default_model).strip()
+    if cleaned == default_model:
+        return "meetmind_transcripts_hf"
+    digest = hashlib.sha1(cleaned.encode("utf-8")).hexdigest()[:10]
+    return f"meetmind_transcripts_{digest}"
 
 
 def _vectorstore_client():
-    global _vectorstore
-    if _vectorstore is not None:
+    global _vectorstore, _vectorstore_model_key
+    model_name = (settings.embedding_model or "sentence-transformers/all-MiniLM-L6-v2").strip()
+    if _vectorstore is not None and _vectorstore_model_key == model_name:
         return _vectorstore
     try:
         from langchain_chroma import Chroma
@@ -33,17 +45,16 @@ def _vectorstore_client():
         ) from exc
 
     embeddings = HuggingFaceEmbeddings(
-        model_name=settings.embedding_model,
+        model_name=model_name,
         model_kwargs={"device": "cpu"},
         encode_kwargs={"normalize_embeddings": True},
     )
     _vectorstore = Chroma(
-        # New collection for the Hugging Face embedding space. Existing vectors created
-        # with a different provider/model must be reindexed rather than mixed in.
-        collection_name="meetmind_transcripts_hf",
+        collection_name=collection_name_for_model(model_name),
         embedding_function=embeddings,
         persist_directory=settings.chroma_dir,
     )
+    _vectorstore_model_key = model_name
     _vectorstore._splitter = RecursiveCharacterTextSplitter(
         chunk_size=800,
         chunk_overlap=120,

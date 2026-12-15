@@ -6,7 +6,7 @@ import json
 import time
 from pathlib import Path
 
-from metrics.text_metrics import compute_rouge_metrics
+from metrics.text_metrics import compute_rouge_metrics, compute_semantic_and_coverage
 
 
 def run_summarization_benchmark(
@@ -15,6 +15,7 @@ def run_summarization_benchmark(
     use_groq: bool = False,
 ) -> dict:
     rows = [json.loads(l) for l in dataset_path.read_text(encoding="utf-8").splitlines() if l.strip()][:max_samples]
+    sources: list[str] = []
     refs: list[str] = []
     preds: list[str] = []
     latencies: list[float] = []
@@ -45,6 +46,7 @@ def run_summarization_benchmark(
             sentences = [s.strip() for s in source_text.replace("\n", " ").split(".") if s.strip()]
             pred = ". ".join(sentences[:2]) + ("." if sentences[:2] else "")
         latencies.append((time.perf_counter() - t0) * 1000.0)
+        sources.append(source_text)
         refs.append(ref_summary)
         preds.append(pred)
 
@@ -52,6 +54,7 @@ def run_summarization_benchmark(
         raise ValueError(f"No valid source+summary rows found in {dataset_path}")
 
     rouge = compute_rouge_metrics(refs, preds)
+    sem = compute_semantic_and_coverage(refs, preds, sources)
     avg_latency = round(sum(latencies) / len(latencies), 2) if latencies else 0.0
     return {
         "suiteName": "summarization_baseline" if not use_groq else "summarization_groq_llm",
@@ -63,6 +66,8 @@ def run_summarization_benchmark(
             {"name": "rouge1", "value": rouge["rouge1"], "unit": "f1"},
             {"name": "rouge2", "value": rouge["rouge2"], "unit": "f1"},
             {"name": "rougeL", "value": rouge["rougeL"], "unit": "f1"},
+            {"name": "semantic_similarity", "value": sem["semantic_similarity"], "unit": "score"},
+            {"name": "lexical_grounding", "value": sem["lexical_grounding"], "unit": "ratio"},
             {"name": "avg_latency_ms", "value": avg_latency, "unit": "ms"},
         ],
     }

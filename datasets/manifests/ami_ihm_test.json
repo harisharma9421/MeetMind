@@ -1,0 +1,13 @@
+{
+  "datasetKey": "ami_ihm",
+  "repoId": "edinburghcstr/ami",
+  "config": "ihm",
+  "split": "test",
+  "revision": "default",
+  "license": "CC-BY-4.0",
+  "sourceUrl": "https://huggingface.co/datasets/edinburghcstr/ami",
+  "sampleCount": 12,
+  "recordsPath": "raw/ami_ihm/test/records.jsonl",
+  "sha256": "4fd8ea3b30e7915aefbff9f3aa7328679884586274ff4e60134ca0b4b0caaefb",
+  "downloadedAt": "2026-12-15T14:14:24.490453+00:00"
+}

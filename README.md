@@ -1,35 +1,27 @@
-# MeetMind 2.0 — Production-Grade AI Meeting Intelligence Platform
+# MeetMind 2.0 — Local AI Meeting Intelligence Platform
 
-MeetMind is a workspace-scoped AI meeting intelligence platform for private recording capture, FFmpeg-free audio/video decoding, Whisper timestamped transcription, speaker diarization, structured Groq/LangChain summaries, ChromaDB semantic Q&A, action item tracking, and reproducible AI evaluation.
+MeetMind is a workspace-scoped AI meeting intelligence platform for private recording capture, FFmpeg-free audio/video decoding, Whisper timestamped transcription, speaker diarization, structured Groq/LangChain summaries, ChromaDB semantic Q&A, action item tracking, reproducible model training, and AI evaluation.
 
 ## Architecture Overview
 
-- **`frontend/`**: React 19, Vite 6, Tailwind CSS, React Router v7, Recharts, Lucide icons, MediaRecorder browser capture, audio-synced transcript workspace, fetch-based SSE job progress, and AI evaluation dashboard.
-- **`backend/`**: Node.js + Express REST API, PostgreSQL (`pg` + versioned SQL migrations), BullMQ + Redis durable job queues (with optional `JOB_QUEUE_MODE=inline` for Redis-free local dev), authenticated SSE streaming, `file-type` magic-byte upload checks, SRT/WebVTT/TXT/JSON/PDF/CSV exports, Helmet + rate limiting, and Workspace RBAC (`Owner`, `Admin`, `Member`, `Viewer`).
-- **`ai-service/`**: Python + FastAPI service featuring centralized **PyAV + SciPy + NumPy** decoding (zero external FFmpeg executable required), array-based Hugging Face **Whisper** ASR, optional **Pyannote.audio 3.1 / CPU MFCC** speaker diarization, **Groq + LangChain** structured analysis, and local Hugging Face embeddings (`sentence-transformers/all-MiniLM-L6-v2`) with **ChromaDB**.
-- **`datasets/`**: Reproducible HF streaming subset downloader (`Audio(decode=False)` -> PyAV/SciPy WAV), schema validation, transcript/audio preprocessing, leakage-free group splits, and JSON/CSV stats.
-- **`evaluation/`**: Benchmark suites & metrics for ASR (`WER`/`CER`), Diarization (`DER`/`JER`), Summarization (`ROUGE-1/2/L`), Action Extraction (`P`/`R`/`F1`), and RAG (`Recall@K`/`MRR`), persisted to PostgreSQL.
+- **`frontend/`**: React 19, Vite 6, Tailwind CSS, React Router v7, Recharts, Lucide icons, MediaRecorder capture, audio-synced transcript workspace, fetch-based SSE job progress, AI evaluation/training history, and dataset catalog UI.
+- **`backend/`**: Node.js + Express REST API, PostgreSQL (`pg` + sequential migrations), lightweight **PostgreSQL-backed local async runner** + SSE event streaming, `file-type` magic-byte upload validation, SRT/WebVTT/TXT/JSON/PDF/CSV exports, Helmet + rate limiting, and Workspace RBAC (`Owner`, `Admin`, `Member`, `Viewer`). No Redis, BullMQ, or Docker required.
+- **`ai-service/`**: Python + FastAPI service featuring centralized **PyAV + SciPy + NumPy** decoding (zero external FFmpeg executable), array-based Hugging Face **Whisper** ASR, optional **Pyannote.audio 3.1 / CPU MFCC** speaker diarization, **Groq + LangChain** structured analysis, and configurable Hugging Face sentence-transformer embeddings with **ChromaDB**.
+- **`datasets/`**: Reproducible Hugging Face subset downloader (`Audio(decode=False)` -> PyAV/SciPy WAV), validation, transcript/audio preprocessing, group-isolated splits, and JSON/CSV statistics.
+- **`evaluation/` & `training/`**: Benchmark suites (`WER`/`CER`, `DER`/`JER`, `ROUGE`/`semantic_similarity`, Action Extraction `P`/`R`/`F1`, RAG `Recall@K`/`MRR`) persisted in PostgreSQL, plus CPU-compatible training & experiment logs.
 
 ## Prerequisites
 
 - **Node.js 20+** and **npm**
 - **Python 3.10+** (verified on Python 3.13)
 - **PostgreSQL 14+**
-- **Redis 7+** (optional via Docker Compose; set `JOB_QUEUE_MODE=inline` in `backend/.env` if running locally without Redis)
-- **Groq API Key** (required for AI summarization and grounded assistant Q&A)
+- **Groq API Key** (for AI summarization and grounded assistant Q&A)
 
-> **No system FFmpeg executable required:** PyAV wheels (`av>=14.0.0`) bundle native FFmpeg shared libraries directly inside the Python virtual environment, and `scipy.io.wavfile` handles uncompressed WAV files natively.
+> **Zero external dependencies for media or queues:** PyAV (`av>=14.0.0`) bundles native FFmpeg shared libraries directly inside the Python virtual environment, and Express executes background jobs locally using PostgreSQL + Node.js without Redis or Docker.
 
-## Setup & Local Execution (Windows / Linux / macOS)
+## Local Setup & Startup Commands
 
-### 1. Start PostgreSQL and Redis (Docker option)
-
-```powershell
-docker compose up -d postgres redis
-```
-Or point `DATABASE_URL` in `backend/.env` and `ai-service/.env` to your local PostgreSQL instance and set `JOB_QUEUE_MODE=inline` if Redis is not running.
-
-### 2. Configure & Start Backend
+### 1. Create the Database & Configure Backend
 
 ```powershell
 cd backend
@@ -39,7 +31,7 @@ npm run db:migrate
 npm run dev              # http://localhost:5000
 ```
 
-### 3. Configure & Start AI Service
+### 2. Configure & Start AI Service
 
 ```powershell
 cd ai-service
@@ -49,7 +41,7 @@ python -m venv .venv
 .\.venv\Scripts\python.exe -m uvicorn app.main:app --port 8000
 ```
 
-### 4. Start Frontend
+### 3. Start Frontend
 
 ```powershell
 cd frontend
@@ -57,27 +49,22 @@ npm install
 npm run dev              # http://localhost:5173
 ```
 
-## Datasets & Reproducible Benchmarks
+## Datasets, Benchmarks & Training
 
 ```powershell
-# Download bounded dataset subset (no FFmpeg executable or torchcodec needed)
-.\ai-service\.venv\Scripts\python.exe datasets\scripts\download_datasets.py --dataset librispeech_clean --max-samples 3
+# Download bounded dataset subset (no FFmpeg CLI or torchcodec required)
+.\ai-service\.venv\Scripts\python.exe datasets\scripts\download_datasets.py --dataset ami_ihm --max-samples 12
 
-# Run benchmarks and persist to PostgreSQL
-.\ai-service\.venv\Scripts\python.exe evaluation\scripts\run_benchmarks.py --suite summarization --records datasets\processed\dialogsum_norm.jsonl --max-samples 10 --save-db
-.\ai-service\.venv\Scripts\python.exe evaluation\scripts\run_benchmarks.py --suite transcription --records datasets\raw\librispeech_clean\validation\records.jsonl --model openai/whisper-base --language en --max-samples 3 --save-db
+# Run benchmarks and persist results to PostgreSQL
+.\ai-service\.venv\Scripts\python.exe evaluation\scripts\run_benchmarks.py --suite diarization --records datasets\processed\ami_diarization\records.jsonl --save-db
+.\ai-service\.venv\Scripts\python.exe evaluation\scripts\run_benchmarks.py --suite summarization --records datasets\processed\dialogsum_norm.jsonl --max-samples 10 --use-groq --save-db
 ```
 
-## Automated Test Commands
+## Automated Tests & Verification
 
 ```powershell
-# Python unit & contract tests (decoder, Whisper, diarization, dataset pipeline, metrics, FastAPI routes)
 .\ai-service\.venv\Scripts\python.exe -m pytest -v ai-service\tests datasets\tests evaluation\tests
-
-# Backend Node.js unit & controller tests
 cd backend; npm test
-
-# Frontend production build check
 cd frontend; npm run build
 ```
 

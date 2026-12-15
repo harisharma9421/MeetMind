@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { listDatasets, startRun } from '../controllers/evaluationController.js';
+import { listDatasets, listExperiments, startRun } from '../controllers/evaluationController.js';
 
 function mockRes() {
   const res = {
@@ -40,6 +40,13 @@ test('listDatasets returns real catalog metadata and local gold set without fabr
   const gold = res.body.datasets.find((d) => d.key === 'action_items_gold');
   assert.equal(gold.downloaded, true);
   assert.equal(gold.sampleCount, 5);
+});
+
+test('listExperiments returns array of recorded training experiments without throwing', async () => {
+  const res = mockRes();
+  await listExperiments({}, res);
+  assert.equal(res.statusCode, 200);
+  assert.ok(Array.isArray(res.body.experiments));
 });
 
 test('startRun rejects unsupported evaluation suites with 400', async () => {

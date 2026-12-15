@@ -1,0 +1,74 @@
+{
+  "experimentId": "exp_rag_embedding_finetune_v1",
+  "task": "rag_embedding_finetuning",
+  "baseModel": "sentence-transformers/all-MiniLM-L6-v2",
+  "checkpointPath": "training/checkpoints/meetmind-minilm-v1",
+  "dataset": "dialogsum_train -> eval(dialogsum_test, qmsum_val)",
+  "trainSamples": 64,
+  "valSamples": 16,
+  "testSamples": 22,
+  "hyperparameters": {
+    "epochs": 4,
+    "batchSize": 8,
+    "learningRate": 2e-05,
+    "temperature": 0.05,
+    "maxLength": 192,
+    "loss": "Symmetric InfoNCE / MultipleNegativesRanking",
+    "seed": 42
+  },
+  "trainLossHistory": [
+    0.0138,
+    0.0129,
+    0.0013,
+    0.0083
+  ],
+  "valLossHistory": [
+    0.001,
+    0.0007,
+    0.0007,
+    0.0007
+  ],
+  "finalTrainLoss": 0.0083,
+  "finalValLoss": 0.0007,
+  "trainingDurationSeconds": 137.61,
+  "baselineMetrics": {
+    "dialogsum_test": {
+      "recall@3": 1.0,
+      "precision@3": 0.3333,
+      "mrr": 0.65,
+      "queryCount": 10,
+      "avg_query_latency_ms": 121.65
+    },
+    "qmsum_val": {
+      "recall@3": 0.25,
+      "precision@3": 0.0833,
+      "mrr": 0.1528,
+      "queryCount": 12,
+      "avg_query_latency_ms": 127.81
+    }
+  },
+  "tunedMetrics": {
+    "dialogsum_test": {
+      "recall@3": 1.0,
+      "precision@3": 0.3333,
+      "mrr": 0.5833,
+      "queryCount": 10,
+      "avg_query_latency_ms": 98.52
+    },
+    "qmsum_val": {
+      "recall@3": 0.25,
+      "precision@3": 0.0833,
+      "mrr": 0.1528,
+      "queryCount": 12,
+      "avg_query_latency_ms": 127.48
+    }
+  },
+  "acceptedForIntegration": false,
+  "hardware": {
+    "python": "3.13.7",
+    "platform": "Windows-11-10.0.26200-SP0",
+    "device": "cpu",
+    "cudaAvailable": false
+  },
+  "recordedAt": "2026-12-15T14:34:53.258015+00:00"
+}

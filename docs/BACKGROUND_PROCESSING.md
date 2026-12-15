@@ -1,23 +1,15 @@
-# MeetMind 2.0 — Background Processing, Redis & BullMQ Architecture
+# MeetMind 2.0 — Local Asynchronous Processing Architecture
 
-## Hybrid Durable Execution Model
+## PostgreSQL-Backed Local Runner
 
-- **Authoritative State**: PostgreSQL (`processing_jobs` table) records job identity, meeting/workspace ownership, `job_type`, `status` (`queued`, `processing`, `completed`, `failed`, `cancelled`), `current_stage`, `progress`, `retry_count`, `attempts`, `error_message`, and timestamps.
-- **Queue Transport**: Redis + BullMQ (`backend/queues/processingQueue.js`, `backend/workers/processingWorker.js`) across two configurable queues:
-  - `meetmind-media`: CPU/GPU-heavy transcription & diarization (`TRANSCRIPTION_WORKER_CONCURRENCY`, default `1`)
-  - `meetmind-ai`: Summarization & RAG indexing (`AI_WORKER_CONCURRENCY`, default `1`)
-- **Local Development Mode**: Setting `JOB_QUEUE_MODE=inline` in `backend/.env` lets developers run asynchronous background execution without Redis; `JOB_QUEUE_MODE=bullmq` enforces Redis durability (returning `503` cleanly when Redis is unreachable).
-- **Idempotency & Safe Retries**: `idempotency_key` deduplicates concurrent enqueues per `(meeting_id, job_type)`; failed jobs retry with exponential backoff (`JOB_MAX_ATTEMPTS=3`). Interrupted `processing` jobs are recovered cleanly on server startup (`recoverStalledJobs`).
-- **Cooperative Cancellation**: `POST /api/jobs/:jobId/cancel` marks `cancel_requested_at = NOW()` and transitions queued/cooperative stages cleanly without claiming instant interruption of mid-flight native C++/PyTorch inference.
+For streamlined local development and demonstration, MeetMind runs background jobs (`transcription`, `summarization`, `indexing`) directly inside Express using a lightweight PostgreSQL-backed runner — **requiring no Redis, BullMQ, Docker, or external message brokers**.
+
+- **Authoritative State**: PostgreSQL (`processing_jobs` table) records job ID, meeting/workspace ownership, `job_type`, `status` (`queued`, `processing`, `completed`, `failed`, `cancelled`), `stage_label`, `progress_pct`, `attempts`, `error_message`, and timestamps.
+- **Bounded Local Concurrency**: `backend/queues/processingQueue.js` drains queued work respecting `JOB_CONCURRENCY` (default `2`) and deduplicates concurrent jobs using PostgreSQL `idempotency_key`.
+- **Automatic Retries & Startup Recovery**: Transient job failures retry with exponential backoff up to `JOB_MAX_ATTEMPTS` (default `3`); interrupted jobs are marked safely on startup (`recoverStalledJobs`).
+- **Cooperative Cancellation**: `POST /api/jobs/:jobId/cancel` cancels queued jobs immediately and signals active jobs safely without corrupting partial records.
 
 ## Real-Time Server-Sent Events (`backend/services/jobEvents.js`)
 
-- Authenticated endpoints `GET /api/jobs/:jobId/events` and `GET /api/meetings/:id/events` stream live stage & percentage events plus `15s` heartbeats.
-- The React frontend uses `fetch()` (`ReadableStream`) with `Authorization: Bearer <JWT>` and `x-workspace-id` headers (avoiding JWT exposure in query strings) and automatically recovers job state upon navigation or transient reconnection.
-
-## Docker Compose (Windows / Linux / macOS)
-
-```powershell
-docker compose up -d redis postgres
-```
-`docker-compose.yml` provisions `redis:7-alpine` with `--appendonly yes` persistence and healthchecks.
+- Authenticated endpoints `GET /api/jobs/:jobId/events` and `GET /api/meetings/:id/events` emit real-time stage updates, progress percentages, and `15s` heartbeats over an in-process Node `EventEmitter`.
+- The React frontend consumes SSE via `fetch()` `ReadableStream` with `Authorization: Bearer <JWT>` and `x-workspace-id` headers, reconnecting automatically on reload.

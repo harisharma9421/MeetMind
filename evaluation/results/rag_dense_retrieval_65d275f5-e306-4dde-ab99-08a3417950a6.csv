@@ -1,0 +1,5 @@
+suite,dataset,model,metric,value,unit,samples
+rag_dense_retrieval,qmsum,sentence-transformers/all-MiniLM-L6-v2,recall@3,0.25,ratio,12
+rag_dense_retrieval,qmsum,sentence-transformers/all-MiniLM-L6-v2,precision@3,0.0833,ratio,12
+rag_dense_retrieval,qmsum,sentence-transformers/all-MiniLM-L6-v2,mrr,0.1528,score,12
+rag_dense_retrieval,qmsum,sentence-transformers/all-MiniLM-L6-v2,avg_query_latency_ms,266.78,ms,12

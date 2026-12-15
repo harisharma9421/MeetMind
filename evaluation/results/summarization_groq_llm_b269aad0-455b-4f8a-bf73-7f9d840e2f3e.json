@@ -1,0 +1,47 @@
+{
+  "suiteName": "summarization_groq_llm",
+  "evaluationType": "summarization",
+  "datasetName": "dialogsum_norm",
+  "modelName": "openai/gpt-oss-120b",
+  "sampleCount": 5,
+  "metrics": [
+    {
+      "name": "rouge1",
+      "value": 0.3796,
+      "unit": "f1"
+    },
+    {
+      "name": "rouge2",
+      "value": 0.1216,
+      "unit": "f1"
+    },
+    {
+      "name": "rougeL",
+      "value": 0.2487,
+      "unit": "f1"
+    },
+    {
+      "name": "semantic_similarity",
+      "value": 0.6286,
+      "unit": "score"
+    },
+    {
+      "name": "lexical_grounding",
+      "value": 0.497,
+      "unit": "ratio"
+    },
+    {
+      "name": "avg_latency_ms",
+      "value": 1163.34,
+      "unit": "ms"
+    }
+  ],
+  "runId": "b269aad0-455b-4f8a-bf73-7f9d840e2f3e",
+  "hardware": {
+    "python": "3.13.7",
+    "platform": "Windows-11-10.0.26200-SP0",
+    "cpuCount": 16,
+    "cudaAvailable": false
+  },
+  "recordedAt": "2026-12-15T14:20:50.699344+00:00"
+}

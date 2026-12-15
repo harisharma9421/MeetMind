@@ -65,8 +65,29 @@ def compute_der(
     denom = max(1, speech_frames)
     der = float(missed_frames + false_alarm_frames + speaker_error_frames) / float(denom)
 
+    # Real macro Jaccard Error Rate (1 - TP / (TP + FP + FN)) per optimally matched reference speaker
+    jer_scores: list[float] = []
+    if hyp_labels:
+        r_map = dict(zip(row_ind.tolist(), col_ind.tolist()))
+    else:
+        r_map = {}
+    for r_i in range(len(ref_labels)):
+        ref_total = int(sum(1 for f in ref_frames if f == r_i))
+        if r_i in r_map:
+            h_i = r_map[r_i]
+            tp = int(confusion[r_i, h_i])
+            hyp_total = int(sum(1 for f in hyp_frames if f == h_i))
+            union = ref_total + hyp_total - tp
+            jer_scores.append(1.0 - (float(tp) / float(max(1, union))))
+        else:
+            jer_scores.append(1.0)
+    jer = sum(jer_scores) / max(1, len(jer_scores))
+    attribution_accuracy = float(matched_correct) / float(denom)
+
     return {
         "der": round(der, 4),
+        "jer": round(jer, 4),
+        "attributionAccuracy": round(attribution_accuracy, 4),
         "missedRate": round(missed_frames / denom, 4),
         "falseAlarmRate": round(false_alarm_frames / denom, 4),
         "confusionRate": round(speaker_error_frames / denom, 4),

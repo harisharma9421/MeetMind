@@ -199,3 +199,31 @@ export async function listDatasets(_req, res) {
 
   res.json({ datasets: items });
 }
+
+export async function listExperiments(_req, res) {
+  const expDir = path.join(REPO_ROOT, 'training', 'experiments');
+  const files = await fs.readdir(expDir).catch(() => []);
+  const experiments = [];
+  for (const file of files) {
+    if (!file.endsWith('.json')) continue;
+    try {
+      const parsed = JSON.parse(await fs.readFile(path.join(expDir, file), 'utf-8'));
+      const ckptRel = parsed.checkpointPath ? String(parsed.checkpointPath) : null;
+      let checkpointExists = false;
+      if (ckptRel) {
+        try {
+          await fs.access(path.join(REPO_ROOT, ckptRel));
+          checkpointExists = true;
+        } catch {
+          checkpointExists = false;
+        }
+      }
+      experiments.push({ ...parsed, checkpointExists });
+    } catch {
+      // Ignore malformed experiment files
+    }
+  }
+  experiments.sort((a, b) => String(b.recordedAt || '').localeCompare(String(a.recordedAt || '')));
+  res.json({ experiments });
+}
+

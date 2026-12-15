@@ -1,0 +1,15 @@
+{
+  "totalSamples": 12,
+  "uniqueGroups": 12,
+  "uniqueSpeakers": 0,
+  "totalAudioDurationSeconds": 0.0,
+  "avgTranscriptWords": 11158.83,
+  "avgSummaryWords": 70.5,
+  "missingSummaries": 0,
+  "languageDistribution": {
+    "en": 12
+  },
+  "splitDistribution": {
+    "validation": 12
+  }
+}

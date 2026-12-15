@@ -1,0 +1,7 @@
+suite,dataset,model,metric,value,unit,samples
+asr_transcription_benchmark,ami_ihm,openai/whisper-base,wer,0.3333,ratio,6
+asr_transcription_benchmark,ami_ihm,openai/whisper-base,cer,0.2179,ratio,6
+asr_transcription_benchmark,ami_ihm,openai/whisper-base,avg_decode_latency_ms,19.84,ms,6
+asr_transcription_benchmark,ami_ihm,openai/whisper-base,avg_inference_latency_ms,6616.72,ms,6
+asr_transcription_benchmark,ami_ihm,openai/whisper-base,real_time_factor,7.6347,ratio,6
+asr_transcription_benchmark,ami_ihm,openai/whisper-base,peak_memory_mb,460.36,MB,6

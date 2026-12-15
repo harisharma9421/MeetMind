@@ -29,5 +29,9 @@ datasets/samples/*.ogg
 datasets/samples/*.webm
 datasets/samples/*.parquet
 evaluation/results/*.jsonl
+training/checkpoints/*
+!training/checkpoints/.gitkeep
+training/logs/*
+!training/logs/.gitkeep
 .pytest_cache/
 **/.pytest_cache/

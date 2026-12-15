@@ -1,7 +1,8 @@
-"""Summarization evaluation metrics (ROUGE-1, ROUGE-2, ROUGE-L)."""
+"""Summarization evaluation metrics (ROUGE-1, ROUGE-2, ROUGE-L, embedding semantic similarity, coverage)."""
 
 from __future__ import annotations
 
+import re
 from rouge_score import rouge_scorer
 
 
@@ -24,3 +25,28 @@ def compute_rouge_metrics(references: list[str], predictions: list[str]) -> dict
         "rougeL": round(totals["rougeL"] / n, 4),
         "sampleCount": len(references),
     }
+
+
+def compute_semantic_and_coverage(
+    references: list[str],
+    predictions: list[str],
+    sources: list[str] | None = None,
+) -> dict:
+    """Compute embedding-based semantic similarity (BERTScore proxy) and lexical coverage."""
+    from sentence_transformers import SentenceTransformer
+    import numpy as np
+
+    model = SentenceTransformer("sentence-transformers/all-MiniLM-L6-v2", device="cpu")
+    ref_vecs = model.encode(references, normalize_embeddings=True)
+    pred_vecs = model.encode(predictions, normalize_embeddings=True)
+    sims = [float(np.dot(r, p)) for r, p in zip(ref_vecs, pred_vecs)]
+
+    out = {"semantic_similarity": round(sum(sims) / max(1, len(sims)), 4)}
+    if sources:
+        covs = []
+        for pred, src in zip(predictions, sources):
+            src_tokens = set(re.findall(r"[a-z0-9]{4,}", (src or "").lower()))
+            pred_tokens = set(re.findall(r"[a-z0-9]{4,}", (pred or "").lower()))
+            covs.append(len(pred_tokens & src_tokens) / max(1, len(pred_tokens)))
+        out["lexical_grounding"] = round(sum(covs) / max(1, len(covs)), 4)
+    return out

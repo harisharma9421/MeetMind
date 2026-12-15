@@ -1,0 +1,47 @@
+{
+  "suiteName": "asr_transcription_benchmark",
+  "evaluationType": "transcription",
+  "datasetName": "ami_ihm",
+  "modelName": "openai/whisper-tiny",
+  "sampleCount": 6,
+  "metrics": [
+    {
+      "name": "wer",
+      "value": 0.5,
+      "unit": "ratio"
+    },
+    {
+      "name": "cer",
+      "value": 0.4103,
+      "unit": "ratio"
+    },
+    {
+      "name": "avg_decode_latency_ms",
+      "value": 10.93,
+      "unit": "ms"
+    },
+    {
+      "name": "avg_inference_latency_ms",
+      "value": 2428.06,
+      "unit": "ms"
+    },
+    {
+      "name": "real_time_factor",
+      "value": 2.8016,
+      "unit": "ratio"
+    },
+    {
+      "name": "peak_memory_mb",
+      "value": 327.24,
+      "unit": "MB"
+    }
+  ],
+  "runId": "c62d316c-9f5f-407e-ade8-020bfcdc01c8",
+  "hardware": {
+    "python": "3.13.7",
+    "platform": "Windows-11-10.0.26200-SP0",
+    "cpuCount": 16,
+    "cudaAvailable": false
+  },
+  "recordedAt": "2026-12-15T14:25:13.494193+00:00"
+}

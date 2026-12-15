@@ -59,9 +59,7 @@ export async function systemStatus(req, res) {
     whisper: ai.whisper || null,
     mediaDecoder,
     diarization: ai.diarization || null,
-    redis: queueMetrics.redis,
-    bullmq: queueMetrics.bullmq,
-    queues: queueMetrics.queues,
+    asyncRunner: queueMetrics,
     workers: getWorkerHealth(),
     dependencies: ai.dependencies || null,
   });

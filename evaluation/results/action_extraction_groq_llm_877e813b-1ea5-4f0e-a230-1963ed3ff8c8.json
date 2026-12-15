@@ -1,0 +1,47 @@
+{
+  "suiteName": "action_extraction_groq_llm",
+  "evaluationType": "action_extraction",
+  "datasetName": "action_items_gold",
+  "modelName": "openai/gpt-oss-120b",
+  "sampleCount": 5,
+  "metrics": [
+    {
+      "name": "precision",
+      "value": 0.8,
+      "unit": "score"
+    },
+    {
+      "name": "recall",
+      "value": 1.0,
+      "unit": "score"
+    },
+    {
+      "name": "f1",
+      "value": 0.8889,
+      "unit": "score"
+    },
+    {
+      "name": "assignee_accuracy",
+      "value": 1.0,
+      "unit": "ratio"
+    },
+    {
+      "name": "deadline_accuracy",
+      "value": 0.6667,
+      "unit": "ratio"
+    },
+    {
+      "name": "avg_latency_ms",
+      "value": 998.21,
+      "unit": "ms"
+    }
+  ],
+  "runId": "877e813b-1ea5-4f0e-a230-1963ed3ff8c8",
+  "hardware": {
+    "python": "3.13.7",
+    "platform": "Windows-11-10.0.26200-SP0",
+    "cpuCount": 16,
+    "cudaAvailable": false
+  },
+  "recordedAt": "2026-12-15T14:23:47.433595+00:00"
+}

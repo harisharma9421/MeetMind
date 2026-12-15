@@ -5,6 +5,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { ALLOWED_MEDIA_EXTENSIONS, sourceTypeFor, validateUploadedMediaContent } from '../middleware/upload.js';
 import { subscribeJobEvents, publishJobEvent } from '../services/jobEvents.js';
+import { getWorkerHealth, startWorkers } from '../workers/processingWorker.js';
 
 test('upload middleware accepts all 8 PyAV/SciPy media formats', () => {
   for (const ext of ['.wav', '.mp3', '.mp4', '.m4a', '.webm', '.ogg', '.flac', '.aac']) {
@@ -46,4 +47,13 @@ test('jobEvents delivers real-time SSE events to subscribers and cleans up', () 
   assert.equal(received.length, 1);
   assert.equal(received[0].jobId, 'job-1');
   assert.equal(received[0].progress, 45);
+});
+
+test('local PostgreSQL async worker starts cleanly without Redis or BullMQ', async () => {
+  const info = await startWorkers();
+  assert.equal(info.started, true);
+  assert.equal(info.mode, 'postgresql-local');
+  const health = getWorkerHealth();
+  assert.equal(health.mode, 'postgresql-local');
+  assert.equal(health.running, true);
 });

@@ -55,15 +55,14 @@ export function SystemHealthPage() {
   const decoder = status?.mediaDecoder || {};
   const whisper = status?.whisper || {};
   const diarization = status?.diarization || {};
-  const redis = status?.redis || {};
-  const bullmq = status?.bullmq || {};
+  const asyncRunner = status?.asyncRunner || {};
 
   return (
     <div className="space-y-6">
       <PageHeader
         eyebrow="INFRASTRUCTURE TELEMETRY"
         title="System health"
-        description="Live readiness across Express, PostgreSQL, Redis/BullMQ, FastAPI, PyAV/SciPy media decoder, Whisper, Diarization, and Groq."
+        description="Live readiness across Express, PostgreSQL Async Runner, FastAPI, PyAV/SciPy media decoder, Whisper, Diarization, and Groq."
         action={
           <Button variant="secondary" size="sm" onClick={load} loading={loading}>
             <RefreshCw size={14} /> Refresh
@@ -111,16 +110,13 @@ export function SystemHealthPage() {
             <HealthCard name="Groq LLM" detail={status?.groqConfigured ? `Model: ${status.groqModel}` : 'GROQ_API_KEY missing'} ok={Boolean(status?.groqConfigured)} />
             <HealthCard name="Hugging Face Embeddings" detail={status?.embeddingModel || 'Not configured'} ok={Boolean(status?.embeddingModel)} />
             <HealthCard
-              name="Redis & BullMQ"
+              name="Local Async Runner"
               detail={
-                bullmq.mode === 'inline'
-                  ? 'Running in inline queue fallback mode'
-                  : redis.connected
-                    ? `Connected · ${Object.keys(status?.queues || {}).length} durable queues`
-                    : (redis.error || 'Redis not connected')
+                asyncRunner.status === 'ok'
+                  ? `PostgreSQL-backed · ${asyncRunner.counts?.active ?? 0} active / ${asyncRunner.counts?.waiting ?? 0} queued`
+                  : (asyncRunner.error || 'Unavailable')
               }
-              ok={Boolean(redis.connected || bullmq.mode === 'inline')}
-              warnLabel={bullmq.mode === 'inline' ? 'Inline' : 'Unavailable'}
+              ok={asyncRunner.status === 'ok'}
             />
           </div>
 
@@ -137,23 +133,26 @@ export function SystemHealthPage() {
 
             <Card className="p-5 space-y-2">
               <div className="flex items-center gap-2 text-xs font-bold text-slate-900">
-                <Server size={15} className="text-indigo-600" /> Background queue telemetry
+                <Server size={15} className="text-indigo-600" /> Background job telemetry
               </div>
-              {status?.queues && Object.keys(status.queues).length > 0 ? (
-                <div className="grid grid-cols-2 gap-2 text-xs">
-                  {Object.entries(status.queues).map(([qName, counts]) => (
-                    <div key={qName} className="rounded-lg bg-slate-50 border border-slate-100 px-3 py-2 flex justify-between">
-                      <span className="font-mono-metric text-slate-700">{qName}</span>
-                      <span className="text-slate-500">
-                        {counts.active ?? 0} active / {counts.waiting ?? 0} queued
-                      </span>
+              {asyncRunner.counts ? (
+                <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 text-xs">
+                  {[
+                    ['Active', asyncRunner.counts.active ?? 0],
+                    ['Queued', asyncRunner.counts.waiting ?? 0],
+                    ['Completed', asyncRunner.counts.completed ?? 0],
+                    ['Failed', asyncRunner.counts.failed ?? 0],
+                  ].map(([label, val]) => (
+                    <div key={label} className="rounded-lg bg-slate-50 border border-slate-100 px-3 py-2 flex justify-between">
+                      <span className="text-slate-600">{label}</span>
+                      <span className="font-mono-metric font-semibold text-slate-900">{val}</span>
                     </div>
                   ))}
                 </div>
               ) : (
                 <div className="flex items-center gap-2 text-xs text-slate-500">
                   <Activity size={14} className="text-slate-400" />
-                  <span>{redis.connected ? 'Queues idle.' : 'Start Redis (docker compose up -d redis) to enable durable BullMQ queues.'}</span>
+                  <span>PostgreSQL job telemetry initializing.</span>
                 </div>
               )}
             </Card>

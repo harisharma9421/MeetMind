@@ -1,0 +1,7 @@
+suite,dataset,model,metric,value,unit,samples
+asr_transcription_benchmark,ami_ihm,openai/whisper-tiny,wer,0.5,ratio,6
+asr_transcription_benchmark,ami_ihm,openai/whisper-tiny,cer,0.4103,ratio,6
+asr_transcription_benchmark,ami_ihm,openai/whisper-tiny,avg_decode_latency_ms,10.93,ms,6
+asr_transcription_benchmark,ami_ihm,openai/whisper-tiny,avg_inference_latency_ms,2428.06,ms,6
+asr_transcription_benchmark,ami_ihm,openai/whisper-tiny,real_time_factor,2.8016,ratio,6
+asr_transcription_benchmark,ami_ihm,openai/whisper-tiny,peak_memory_mb,327.24,MB,6

@@ -1,0 +1,20 @@
+{
+  "baseModel": "openai/whisper-small",
+  "dataset": "edinburghcstr/ami",
+  "config": "ihm",
+  "targetEnv": "Google Colab T4 (16GB VRAM) or Kaggle P100/T4",
+  "whyNotLocalCpu": "Local workstation has 7.36 GB system RAM and CPU-only PyTorch (CUDA=False); Whisper Seq2Seq training risks memory exhaustion on 7.36 GB RAM.",
+  "lora": {
+    "r": 16,
+    "loraAlpha": 32,
+    "loraDropout": 0.05,
+    "targetModules": ["q_proj", "v_proj"]
+  },
+  "training": {
+    "epochs": 3,
+    "perDeviceTrainBatchSize": 8,
+    "learningRate": 1e-4,
+    "fp16": true,
+    "seed": 42
+  }
+}

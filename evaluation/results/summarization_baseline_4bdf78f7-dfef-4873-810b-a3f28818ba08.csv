@@ -1,0 +1,7 @@
+suite,dataset,model,metric,value,unit,samples
+summarization_baseline,qmsum,extractive-lead2-baseline,rouge1,0.006,f1,5
+summarization_baseline,qmsum,extractive-lead2-baseline,rouge2,0.0,f1,5
+summarization_baseline,qmsum,extractive-lead2-baseline,rougeL,0.006,f1,5
+summarization_baseline,qmsum,extractive-lead2-baseline,semantic_similarity,0.0595,score,5
+summarization_baseline,qmsum,extractive-lead2-baseline,lexical_grounding,1.0,ratio,5
+summarization_baseline,qmsum,extractive-lead2-baseline,avg_latency_ms,0.29,ms,5

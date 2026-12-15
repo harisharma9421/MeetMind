@@ -4,6 +4,8 @@ import {
   BarChart,
   CartesianGrid,
   Legend,
+  Line,
+  LineChart,
   ResponsiveContainer,
   Tooltip,
   XAxis,
@@ -26,6 +28,7 @@ export function EvaluationsPage() {
   const toast = useToast();
 
   const [runs, setRuns] = useState([]);
+  const [experiments, setExperiments] = useState([]);
   const [datasets, setDatasets] = useState([]);
   const [loading, setLoading] = useState(true);
   const [running, setRunning] = useState(false);
@@ -43,12 +46,14 @@ export function EvaluationsPage() {
     setLoading(true);
     setError('');
     try {
-      const [runsRes, dsRes] = await Promise.all([
+      const [runsRes, dsRes, expRes] = await Promise.all([
         api.get('/evaluations/runs'),
         api.get('/datasets').catch(() => ({ data: { datasets: [] } })),
+        api.get('/evaluations/experiments').catch(() => ({ data: { experiments: [] } })),
       ]);
       setRuns(runsRes.data.runs || []);
       setDatasets(dsRes.data.datasets || []);
+      setExperiments(expRes.data.experiments || []);
     } catch (err) {
       setError(messageOf(err));
     } finally {
@@ -311,6 +316,92 @@ export function EvaluationsPage() {
             </div>
           </Card>
         </>
+      )}
+
+      {experiments.length > 0 && (
+        <Card>
+          <CardHeader
+            title="Training history, loss curves & checkpoints"
+            subtitle={`${experiments.length} reproducible training experiments recorded in training/experiments/`}
+          />
+          <div className="p-5 space-y-6">
+            {experiments.map((exp) => {
+              const lossData = (exp.trainLossHistory || []).map((tl, idx) => ({
+                epoch: `Ep ${idx + 1}`,
+                trainLoss: Number(tl),
+                valLoss: exp.valLossHistory?.[idx] !== undefined ? Number(exp.valLossHistory[idx]) : null,
+              }));
+              const integrated = Boolean(exp.acceptedForIntegration || exp.acceptedForPrimaryExtraction);
+
+              return (
+                <div key={exp.experimentId} className="rounded-xl border border-slate-200 p-4 space-y-4">
+                  <div className="flex flex-wrap items-start justify-between gap-3">
+                    <div>
+                      <strong className="text-sm font-bold text-slate-900 block">{exp.experimentId}</strong>
+                      <span className="font-mono-metric text-[11px] text-slate-500">
+                        Base: {exp.baseModel} · Dataset: {exp.dataset} ({exp.trainSamples} train / {exp.valSamples} val / {exp.testSamples} test)
+                      </span>
+                    </div>
+                    <span
+                      className={`inline-flex px-2.5 py-0.5 rounded-full text-[11px] font-semibold border ${
+                        integrated
+                          ? 'bg-emerald-50 text-emerald-700 border-emerald-200'
+                          : 'bg-slate-100 text-slate-700 border-slate-200'
+                      }`}
+                    >
+                      {integrated ? 'Accepted & Integrated' : 'Evaluated · Retained Stronger Baseline'}
+                    </span>
+                  </div>
+
+                  <div className="grid grid-cols-1 lg:grid-cols-12 gap-4 items-center">
+                    <div className="lg:col-span-6 h-48">
+                      <ResponsiveContainer width="100%" height="100%">
+                        <LineChart data={lossData} margin={{ top: 6, right: 12, left: 0, bottom: 4 }}>
+                          <CartesianGrid strokeDasharray="3 3" stroke="#e2e8f0" />
+                          <XAxis dataKey="epoch" tick={{ fontSize: 11, fill: '#64748b' }} />
+                          <YAxis tick={{ fontSize: 11, fill: '#64748b' }} />
+                          <Tooltip />
+                          <Legend wrapperStyle={{ fontSize: 11 }} />
+                          <Line type="monotone" dataKey="trainLoss" name="Train Loss" stroke="#4f46e5" strokeWidth={2} />
+                          <Line type="monotone" dataKey="valLoss" name="Val Loss" stroke="#10b981" strokeWidth={2} />
+                        </LineChart>
+                      </ResponsiveContainer>
+                    </div>
+
+                    <div className="lg:col-span-6 space-y-2 text-xs">
+                      <div className="rounded-lg bg-slate-50 p-3 space-y-1 font-mono-metric text-[11px]">
+                        <div>
+                          <span className="text-slate-500">Checkpoint:</span>{' '}
+                          <span className="text-slate-800">{exp.checkpointPath}</span>{' '}
+                          <span className={exp.checkpointExists ? 'text-emerald-600' : 'text-amber-600'}>
+                            ({exp.checkpointExists ? 'saved' : 'not on disk'})
+                          </span>
+                        </div>
+                        <div>
+                          <span className="text-slate-500">Config:</span> lr={exp.hyperparameters?.learningRate} · batch={exp.hyperparameters?.batchSize} · epochs={exp.hyperparameters?.epochs} · time={exp.trainingDurationSeconds}s
+                        </div>
+                      </div>
+                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                        <div className="rounded-lg border border-slate-100 p-2.5">
+                          <span className="text-[11px] font-bold uppercase text-slate-500 block mb-1">Pretrained Baseline</span>
+                          <pre className="text-[11px] font-mono-metric text-slate-700 whitespace-pre-wrap">
+                            {JSON.stringify(exp.baselineMetrics, null, 2)}
+                          </pre>
+                        </div>
+                        <div className="rounded-lg border border-slate-100 p-2.5">
+                          <span className="text-[11px] font-bold uppercase text-indigo-600 block mb-1">Fine-Tuned Model</span>
+                          <pre className="text-[11px] font-mono-metric text-slate-700 whitespace-pre-wrap">
+                            {JSON.stringify(exp.tunedMetrics, null, 2)}
+                          </pre>
+                        </div>
+                      </div>
+                    </div>
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+        </Card>
       )}
     </div>
   );

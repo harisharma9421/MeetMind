@@ -11,7 +11,7 @@ Authentication: `Authorization: Bearer <JWT>` and optional `x-workspace-id: <UUI
 - `POST /api/auth/login` — `{ email, password }` -> `200 { token, user, workspaces }`
 - `GET /api/auth/profile` — `200 { user }`
 - `GET /api/health` — Public Express + PostgreSQL liveness
-- `GET /api/system/status` — JWT-protected readiness for PostgreSQL, FastAPI, `mediaDecoder` (PyAV/NumPy/SciPy, supported formats, `systemFfmpegRequired: false`), `whisper`, `diarization`, `groqConfigured`, `redis`, `bullmq`, `queues`, `workers`
+- `GET /api/system/status` — JWT-protected readiness for PostgreSQL, FastAPI, `mediaDecoder` (PyAV/NumPy/SciPy, supported formats, `systemFfmpegRequired: false`), `whisper`, `diarization`, `groqConfigured`, `asyncRunner`, `workers`
 
 ## 2. Workspaces, Members & Collaboration
 - `GET /api/workspaces`, `POST /api/workspaces`, `GET /api/workspaces/:id/members`, `POST /api/workspaces/:id/invitations`

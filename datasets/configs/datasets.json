@@ -89,15 +89,29 @@
     "qmsum": {
       "repoId": "pszemraj/qmsum-cleaned",
       "config": "no-prefix",
-      "split": "test",
+      "split": "validation",
       "task": "meeting_qa_summarization",
       "language": "en",
       "license": "Apache-2.0",
       "sourceUrl": "https://huggingface.co/datasets/pszemraj/qmsum-cleaned",
       "streaming": true,
-      "maxSamples": 20,
+      "maxSamples": 30,
       "textField": "input",
       "summaryField": "output",
+      "groupField": "id"
+    },
+    "dialogsum_train": {
+      "repoId": "knkarthick/dialogsum",
+      "config": "default",
+      "split": "train",
+      "task": "summarization",
+      "language": "en",
+      "license": "CC-BY-NC-SA-4.0",
+      "sourceUrl": "https://huggingface.co/datasets/knkarthick/dialogsum",
+      "streaming": true,
+      "maxSamples": 200,
+      "textField": "dialogue",
+      "summaryField": "summary",
       "groupField": "id"
     },
     "librispeech_clean": {

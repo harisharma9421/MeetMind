@@ -1,0 +1,14 @@
+{
+  "baseModel": "sentence-transformers/all-MiniLM-L6-v2",
+  "outputDir": "training/checkpoints/meetmind-minilm-v1",
+  "trainRecords": "datasets/raw/dialogsum_train/train/records.jsonl",
+  "evalTestRecords": "datasets/processed/dialogsum_norm.jsonl",
+  "evalQmsumRecords": "datasets/raw/qmsum/validation/records.jsonl",
+  "seed": 42,
+  "valFraction": 0.2,
+  "epochs": 4,
+  "batchSize": 8,
+  "learningRate": 2e-5,
+  "temperature": 0.05,
+  "maxLength": 192
+}
