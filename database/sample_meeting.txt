@@ -1,0 +1,27 @@
+Priya: Thanks everyone for joining the sprint planning meeting. We need to decide what to finish before the demo.
+
+Amit: The login module is still incomplete. I can develop the authentication API, but I need the deadline confirmed.
+
+Priya: Let's complete the login module first. Amit, please develop the authentication API by Friday. This is high priority.
+
+Amit: Understood. I will develop the authentication API by Friday.
+
+Rahul: I can write the test cases for the authentication API. I am not sure about the deadline yet.
+
+Priya: Rahul, write the test cases. We did not lock a deadline for that task today.
+
+Priya: We also discussed the token expiry bug. Users are being signed out too quickly. We did not assign that bug to anyone in this meeting.
+
+Amit: For the database, I suggest PostgreSQL.
+
+Priya: Agreed. The application will use PostgreSQL as its primary database.
+
+Rahul: Should we review the work next week?
+
+Priya: Yes. The team will conduct a review meeting on Monday.
+
+Priya: Future plan: after the review, we will prepare the demo. No owner was assigned for the demo preparation.
+
+Amit: I will also update the API documentation. No deadline was discussed for the documentation.
+
+Priya: That is fine. We can leave the documentation deadline unspecified.

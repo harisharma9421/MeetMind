@@ -1,0 +1,17 @@
+fastapi>=0.115.0
+uvicorn>=0.32.0
+python-multipart>=0.0.17
+python-dotenv>=1.0.1
+pydantic>=2.9.0
+psycopg2-binary>=2.9.9
+transformers>=4.46.0
+accelerate>=1.1.0
+torch>=2.4.0
+langchain>=0.3.12
+langchain-core>=0.3.28
+langchain-groq>=0.2.4
+langchain-huggingface>=0.1.2
+langchain-text-splitters>=0.3.3
+langchain-chroma>=0.2.0
+chromadb>=0.5.23
+sentence-transformers>=3.3.1
