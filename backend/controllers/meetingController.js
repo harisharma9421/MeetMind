@@ -5,6 +5,8 @@ import * as aiClient from '../services/aiClient.js';
 import { buildReportPdf } from '../services/reportService.js';
 import { resolveStoredFile } from '../config/paths.js';
 import { sourceTypeFor } from '../middleware/upload.js';
+import { hasMinRole, isUuid } from '../middleware/rbac.js';
+import { recordAudit } from '../models/collaborationModel.js';
 import { mapRows, toCamel } from '../utils/case.js';
 import { httpError } from '../utils/httpError.js';
 import {
@@ -17,14 +19,14 @@ import {
 
 const NOT_SPECIFIED = 'Not specified';
 
-async function ownedMeeting(meetingId, userId) {
-  const meeting = await meetingModel.findOwned(meetingId, userId);
+async function accessibleMeeting(meetingId, workspaceId, userId) {
+  const meeting = await meetingModel.findAccessible(meetingId, workspaceId, userId);
   if (!meeting) throw httpError(404, 'Meeting not found.');
   return meeting;
 }
 
 export async function authorizeUpload(req, res, next) {
-  const meeting = await ownedMeeting(req.params.id, req.user.id);
+  const meeting = await accessibleMeeting(req.params.id, req.workspace.id, req.user.id);
   if (['transcribing', 'summarizing'].includes(meeting.processing_status)) {
     throw httpError(409, 'Wait until the current processing step finishes.');
   }
@@ -59,6 +61,8 @@ export async function createMeeting(req, res) {
   const title = cleanText(req.body.title, { max: 200, label: 'Meeting title' });
   const meetingDate = cleanDate(req.body.meetingDate);
   const participants = cleanParticipants(req.body.participants);
+  const projectId = req.body.projectId ? String(req.body.projectId).trim() : null;
+  if (projectId && !isUuid(projectId)) throw httpError(400, 'Invalid project identifier.');
   requireConsent(req.body.consentAcknowledged);
   const transcript = String(req.body.transcript ?? '').trim();
   if (transcript.length > 200000) {
@@ -67,6 +71,8 @@ export async function createMeeting(req, res) {
 
   const created = await meetingModel.createMeeting({
     userId: req.user.id,
+    workspaceId: req.workspace.id,
+    projectId,
     title,
     meetingDate,
     participants,
@@ -80,50 +86,81 @@ export async function createMeeting(req, res) {
     if (indexError) await meetingModel.setIndexError(created.meeting.id, indexError);
   }
 
-  const meeting = await meetingModel.findOwned(created.meeting.id, req.user.id);
+  await recordAudit({
+    workspaceId: req.workspace.id,
+    actorId: req.user.id,
+    action: 'meeting.created',
+    resourceType: 'meeting',
+    resourceId: created.meeting.id,
+    metadata: { title },
+    ipAddress: req.ip,
+  });
+
+  const meeting = await meetingModel.findAccessible(created.meeting.id, req.workspace.id, req.user.id);
   const payload = await meetingPayload(meeting);
   res.status(201).json({ ...payload, indexWarning: indexError });
 }
 
 export async function listMeetings(req, res) {
   const search = String(req.query.search ?? '').trim().slice(0, 120);
-  const meetings = await meetingModel.listMeetings(req.user.id, search);
+  const projectId = req.query.projectId ? String(req.query.projectId).trim() : null;
+  const status = req.query.status ? String(req.query.status).trim() : null;
+  if (projectId && !isUuid(projectId)) throw httpError(400, 'Invalid project identifier.');
+  const meetings = await meetingModel.listMeetings(req.workspace.id, { search, projectId, status });
   res.json({ meetings: mapRows(meetings) });
 }
 
 export async function getMeeting(req, res) {
-  const meeting = await ownedMeeting(req.params.id, req.user.id);
+  const meeting = await accessibleMeeting(req.params.id, req.workspace.id, req.user.id);
   res.json(await meetingPayload(meeting));
 }
 
 export async function updateMeeting(req, res) {
-  await ownedMeeting(req.params.id, req.user.id);
+  await accessibleMeeting(req.params.id, req.workspace.id, req.user.id);
   const title = cleanText(req.body.title, { max: 200, label: 'Meeting title' });
   const meetingDate = cleanDate(req.body.meetingDate);
   const participants = cleanParticipants(req.body.participants);
+  const projectId = req.body.projectId !== undefined
+    ? (req.body.projectId ? String(req.body.projectId).trim() : null)
+    : undefined;
+  if (projectId && !isUuid(projectId)) throw httpError(400, 'Invalid project identifier.');
   const updated = await meetingModel.updateMeeting({
     meetingId: req.params.id,
-    userId: req.user.id,
+    workspaceId: req.workspace.id,
     title,
     meetingDate,
+    projectId,
     participants,
   });
+  if (!updated) throw httpError(404, 'Meeting not found in this workspace.');
   res.json(await meetingPayload(updated));
 }
 
 export async function removeMeeting(req, res) {
-  const removed = await meetingModel.deleteMeeting(req.params.id, req.user.id);
+  const meeting = await accessibleMeeting(req.params.id, req.workspace.id, req.user.id);
+  if (!hasMinRole(req.workspace.role, 'Admin') && meeting.user_id !== req.user.id) {
+    throw httpError(403, 'Members can only delete meetings they created.');
+  }
+  const removed = await meetingModel.deleteMeeting(req.params.id, req.workspace.id);
   if (!removed) throw httpError(404, 'Meeting not found.');
   if (removed.audio_url) {
     const filePath = resolveStoredFile(removed.audio_url);
     await fs.unlink(filePath).catch(() => {});
   }
-  await aiClient.deleteIndex(req.params.id, req.user.id).catch(() => {});
+  await aiClient.deleteIndex(req.params.id, removed.user_id || req.user.id).catch(() => {});
+  await recordAudit({
+    workspaceId: req.workspace.id,
+    actorId: req.user.id,
+    action: 'meeting.deleted',
+    resourceType: 'meeting',
+    resourceId: req.params.id,
+    ipAddress: req.ip,
+  });
   res.json({ message: 'Meeting deleted.' });
 }
 
 export async function uploadMedia(req, res) {
-  const meeting = await ownedMeeting(req.params.id, req.user.id);
+  const meeting = await accessibleMeeting(req.params.id, req.workspace.id, req.user.id);
   if (!req.file) throw httpError(400, 'Choose an MP3, WAV, or MP4 file.');
   if (['transcribing', 'summarizing'].includes(meeting.processing_status)) {
     await fs.unlink(req.file.path).catch(() => {});
@@ -140,7 +177,7 @@ export async function uploadMedia(req, res) {
     : 'uploaded';
   const updated = await meetingModel.attachFile({
     meetingId: meeting.id,
-    userId: req.user.id,
+    workspaceId: req.workspace.id,
     filename: req.file.filename,
     originalFilename: req.file.originalname,
     sourceType: sourceTypeFor(req.file.originalname),
@@ -150,13 +187,13 @@ export async function uploadMedia(req, res) {
 }
 
 export async function transcribe(req, res) {
-  const meeting = await ownedMeeting(req.params.id, req.user.id);
+  const meeting = await accessibleMeeting(req.params.id, req.workspace.id, req.user.id);
   if (!meeting.audio_url) {
     throw httpError(400, 'Upload an audio or video recording before transcription.');
   }
   const locked = await meetingModel.markStatus(
     meeting.id,
-    req.user.id,
+    req.workspace.id,
     ['draft', 'uploaded', 'transcribed', 'completed', 'failed'],
     'transcribing',
   );
@@ -192,7 +229,7 @@ async function runTranscription(meeting) {
 }
 
 export async function saveTranscript(req, res) {
-  const meeting = await ownedMeeting(req.params.id, req.user.id);
+  const meeting = await accessibleMeeting(req.params.id, req.workspace.id, req.user.id);
   if (['transcribing', 'summarizing'].includes(meeting.processing_status)) {
     throw httpError(409, 'Wait until the current processing step finishes.');
   }
@@ -201,22 +238,22 @@ export async function saveTranscript(req, res) {
   if (['draft', 'uploaded', 'failed'].includes(meeting.processing_status)) {
     await meetingModel.finishProcessing(meeting.id, 'transcribed', null, meeting.index_error);
   }
-  const indexError = await safeIndex(meeting.id, req.user.id);
+  const indexError = await safeIndex(meeting.id, meeting.user_id || req.user.id);
   await meetingModel.setIndexError(meeting.id, indexError);
-  const updated = await meetingModel.findOwned(meeting.id, req.user.id);
+  const updated = await meetingModel.findAccessible(meeting.id, req.workspace.id, req.user.id);
   const payload = await meetingPayload(updated);
   res.json({ ...payload, indexWarning: indexError });
 }
 
 export async function summarize(req, res) {
-  const meeting = await ownedMeeting(req.params.id, req.user.id);
+  const meeting = await accessibleMeeting(req.params.id, req.workspace.id, req.user.id);
   const transcript = await meetingModel.getTranscript(meeting.id);
   if (!transcript?.transcript_text?.trim()) {
     throw httpError(400, 'Add or generate a transcript before creating a summary.');
   }
   const locked = await meetingModel.markStatus(
     meeting.id,
-    req.user.id,
+    req.workspace.id,
     ['transcribed', 'completed', 'failed'],
     'summarizing',
   );
@@ -227,7 +264,7 @@ export async function summarize(req, res) {
     ...await meetingPayload(locked),
   });
 
-  void runSummary(locked, req.user.id);
+  void runSummary(locked, meeting.user_id || req.user.id);
 }
 
 async function runSummary(meeting, userId) {
@@ -280,7 +317,7 @@ function safeDate(value) {
 }
 
 export async function updateSummary(req, res) {
-  const meeting = await ownedMeeting(req.params.id, req.user.id);
+  const meeting = await accessibleMeeting(req.params.id, req.workspace.id, req.user.id);
   const existing = await meetingModel.getSummary(meeting.id);
   if (!existing) throw httpError(400, 'Generate a summary before editing it.');
 
@@ -297,28 +334,28 @@ export async function updateSummary(req, res) {
 }
 
 export async function reindex(req, res) {
-  const meeting = await ownedMeeting(req.params.id, req.user.id);
+  const meeting = await accessibleMeeting(req.params.id, req.workspace.id, req.user.id);
   const transcript = await meetingModel.getTranscript(meeting.id);
   if (!transcript) throw httpError(400, 'Add a transcript before building the search index.');
-  const indexError = await safeIndex(meeting.id, req.user.id);
+  const indexError = await safeIndex(meeting.id, meeting.user_id || req.user.id);
   await meetingModel.setIndexError(meeting.id, indexError);
   if (indexError) throw httpError(502, indexError);
   res.json({ message: 'Meeting transcript indexed for semantic search.' });
 }
 
 export async function getTranscript(req, res) {
-  const meeting = await ownedMeeting(req.params.id, req.user.id);
+  const meeting = await accessibleMeeting(req.params.id, req.workspace.id, req.user.id);
   const transcript = await meetingModel.getTranscript(meeting.id);
   res.json({ transcript: transcript ? toCamel(transcript) : null });
 }
 
 export async function getReport(req, res) {
-  const meeting = await ownedMeeting(req.params.id, req.user.id);
+  const meeting = await accessibleMeeting(req.params.id, req.workspace.id, req.user.id);
   res.json(await meetingPayload(meeting));
 }
 
 export async function downloadReportPdf(req, res) {
-  const meeting = await ownedMeeting(req.params.id, req.user.id);
+  const meeting = await accessibleMeeting(req.params.id, req.workspace.id, req.user.id);
   const payload = await meetingPayload(meeting);
   const filename = `${payload.meeting.title}`.replace(/[^a-z0-9-_]+/gi, '-').replace(/^-|-$/g, '') || 'meeting-report';
   res.setHeader('Content-Type', 'application/pdf');
@@ -327,7 +364,7 @@ export async function downloadReportPdf(req, res) {
 }
 
 export async function streamMedia(req, res) {
-  const meeting = await ownedMeeting(req.params.id, req.user.id);
+  const meeting = await accessibleMeeting(req.params.id, req.workspace.id, req.user.id);
   if (!meeting.audio_url) throw httpError(404, 'This meeting has no recording.');
   const filePath = resolveStoredFile(meeting.audio_url);
   try {

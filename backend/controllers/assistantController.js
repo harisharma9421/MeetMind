@@ -4,12 +4,12 @@ import { mapRows, toCamel } from '../utils/case.js';
 import { httpError } from '../utils/httpError.js';
 
 export async function listConversations(req, res) {
-  const conversations = await chatModel.listConversations(req.user.id);
+  const conversations = await chatModel.listConversations(req.user.id, req.workspace.id);
   res.json({ conversations: mapRows(conversations) });
 }
 
 export async function getConversation(req, res) {
-  const conversation = await chatModel.findConversation(req.params.id, req.user.id);
+  const conversation = await chatModel.findConversation(req.params.id, req.user.id, req.workspace.id);
   if (!conversation) throw httpError(404, 'Conversation not found.');
   const messages = await chatModel.listMessages(conversation.id, req.user.id);
   res.json({
@@ -27,11 +27,15 @@ export async function chat(req, res) {
   let createdNow = false;
 
   if (conversationId) {
-    const existing = await chatModel.findConversation(conversationId, req.user.id);
+    const existing = await chatModel.findConversation(conversationId, req.user.id, req.workspace.id);
     if (!existing) throw httpError(404, 'Conversation not found.');
   } else {
     const title = message.length > 72 ? `${message.slice(0, 72)}…` : message;
-    const created = await chatModel.createConversation(req.user.id, title);
+    const created = await chatModel.createConversation(req.user.id, title, {
+      workspaceId: req.workspace.id,
+      projectId: req.body.projectId || null,
+      meetingId: req.body.meetingId || null,
+    });
     conversationId = created.id;
     createdNow = true;
   }

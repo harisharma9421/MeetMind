@@ -1,20 +1,22 @@
 import { query, withTransaction } from '../config/db.js';
 
 const MEETING_COLUMNS = `
-  id, user_id, title, meeting_date, audio_url, original_filename, source_type,
-  processing_status, processing_error, index_error, consent_acknowledged, created_at, updated_at
+  id, user_id, workspace_id, project_id, title, meeting_date, audio_url, original_filename, source_type,
+  processing_status, processing_error, index_error, consent_acknowledged, language, duration_seconds,
+  created_at, updated_at
 `;
 
-export async function createMeeting({ userId, title, meetingDate, participants, transcript, consentAcknowledged }) {
+export async function createMeeting({ userId, workspaceId, projectId = null, title, meetingDate, participants, transcript, consentAcknowledged }) {
   return withTransaction(async (client) => {
     const hasTranscript = Boolean(transcript);
     const meetingResult = await client.query(
       `INSERT INTO meetings (
-         user_id, title, meeting_date, source_type, processing_status, consent_acknowledged
+         user_id, workspace_id, project_id, title, meeting_date, source_type, processing_status,
+         consent_acknowledged, consent_by, consent_recorded_at
        )
-       VALUES ($1, $2, $3, 'text', $4, $5)
+       VALUES ($1, $2, $3, $4, $5, 'text', $6, $7, $1, NOW())
        RETURNING ${MEETING_COLUMNS}`,
-      [userId, title, meetingDate, hasTranscript ? 'transcribed' : 'draft', consentAcknowledged],
+      [userId, workspaceId, projectId, title, meetingDate, hasTranscript ? 'transcribed' : 'draft', consentAcknowledged],
     );
     const meeting = meetingResult.rows[0];
 
@@ -40,32 +42,55 @@ export async function createMeeting({ userId, title, meetingDate, participants, 
   });
 }
 
-export async function listMeetings(userId, search) {
-  const params = [userId];
-  let searchClause = '';
+export async function listMeetings(workspaceId, { search = '', projectId = null, status = null } = {}) {
+  const params = [workspaceId];
+  const clauses = ['m.workspace_id = $1'];
   if (search) {
     params.push(`%${search}%`);
-    searchClause = `AND m.title ILIKE $${params.length}`;
+    clauses.push(`m.title ILIKE $${params.length}`);
+  }
+  if (projectId) {
+    params.push(projectId);
+    clauses.push(`m.project_id = $${params.length}`);
+  }
+  if (status) {
+    params.push(status);
+    clauses.push(`m.processing_status = $${params.length}`);
   }
 
   const result = await query(
     `SELECT
-       m.id, m.title, m.meeting_date, m.source_type, m.processing_status,
-       m.original_filename, m.created_at, m.updated_at,
+       m.id, m.user_id, m.workspace_id, m.project_id, m.title, m.meeting_date, m.source_type,
+       m.processing_status, m.original_filename, m.language, m.duration_seconds, m.created_at, m.updated_at,
+       p_proj.name AS project_name,
        COALESCE(
          (SELECT json_agg(p.participant_name ORDER BY p.participant_name)
           FROM participants p WHERE p.meeting_id = m.id),
          '[]'::json
        ) AS participants,
        (SELECT COUNT(*)::int FROM action_items a WHERE a.meeting_id = m.id) AS action_item_count,
-       EXISTS(SELECT 1 FROM summaries s WHERE s.meeting_id = m.id) AS has_summary
+       EXISTS(SELECT 1 FROM summaries s WHERE s.meeting_id = m.id AND s.is_current = TRUE) AS has_summary
      FROM meetings m
-     WHERE m.user_id = $1
-     ${searchClause}
+     LEFT JOIN projects p_proj ON p_proj.id = m.project_id
+     WHERE ${clauses.join(' AND ')}
      ORDER BY m.meeting_date DESC, m.created_at DESC`,
     params,
   );
   return result.rows;
+}
+
+export async function findAccessible(meetingId, workspaceId, userId) {
+  const result = await query(
+    `SELECT ${MEETING_COLUMNS}
+     FROM meetings
+     WHERE id = $1
+       AND (
+         workspace_id = $2
+         OR EXISTS (SELECT 1 FROM meeting_shares ms WHERE ms.meeting_id = meetings.id AND ms.shared_with_user_id = $3)
+       )`,
+    [meetingId, workspaceId, userId],
+  );
+  return result.rows[0] || null;
 }
 
 export async function findOwned(meetingId, userId) {
@@ -101,24 +126,29 @@ export async function getTranscript(meetingId) {
 
 export async function getSummary(meetingId) {
   const result = await query(
-    `SELECT id, meeting_id, short_summary, detailed_summary, discussion_points, decisions,
-            problems, future_plans, key_takeaways, ai_generated, user_edited, truncated,
+    `SELECT id, meeting_id, version, prompt_version, model_name, approval_status, approved_by, approved_at,
+            short_summary, detailed_summary, executive_summary, discussion_points, decisions,
+            problems, future_plans, key_takeaways, topics, chapters, open_questions, commitments,
+            follow_ups, agenda_coverage, ai_generated, user_edited, truncated, is_current,
             created_at, updated_at
      FROM summaries
-     WHERE meeting_id = $1`,
+     WHERE meeting_id = $1 AND is_current = TRUE`,
     [meetingId],
   );
   return result.rows[0] || null;
 }
 
-export async function updateMeeting({ meetingId, userId, title, meetingDate, participants }) {
+export async function updateMeeting({ meetingId, workspaceId, title, meetingDate, projectId = undefined, participants }) {
   return withTransaction(async (client) => {
     const updated = await client.query(
       `UPDATE meetings
-       SET title = $1, meeting_date = $2, updated_at = NOW()
-       WHERE id = $3 AND user_id = $4
+       SET title = $1,
+           meeting_date = $2,
+           project_id = CASE WHEN $5::boolean THEN $6 ELSE project_id END,
+           updated_at = NOW()
+       WHERE id = $3 AND workspace_id = $4
        RETURNING ${MEETING_COLUMNS}`,
-      [title, meetingDate, meetingId, userId],
+      [title, meetingDate, meetingId, workspaceId, projectId !== undefined, projectId ?? null],
     );
     if (!updated.rows[0]) return null;
     await client.query(`DELETE FROM participants WHERE meeting_id = $1`, [meetingId]);
@@ -132,7 +162,7 @@ export async function updateMeeting({ meetingId, userId, title, meetingDate, par
   });
 }
 
-export async function attachFile({ meetingId, userId, filename, originalFilename, sourceType, nextStatus }) {
+export async function attachFile({ meetingId, workspaceId, filename, originalFilename, sourceType, nextStatus }) {
   const result = await query(
     `UPDATE meetings
      SET audio_url = $1,
@@ -141,20 +171,20 @@ export async function attachFile({ meetingId, userId, filename, originalFilename
          processing_status = $4,
          processing_error = NULL,
          updated_at = NOW()
-     WHERE id = $5 AND user_id = $6
+     WHERE id = $5 AND workspace_id = $6
      RETURNING ${MEETING_COLUMNS}`,
-    [filename, originalFilename, sourceType, nextStatus, meetingId, userId],
+    [filename, originalFilename, sourceType, nextStatus, meetingId, workspaceId],
   );
   return result.rows[0] || null;
 }
 
-export async function markStatus(meetingId, userId, fromStatuses, nextStatus) {
+export async function markStatus(meetingId, workspaceId, fromStatuses, nextStatus) {
   const result = await query(
     `UPDATE meetings
      SET processing_status = $1, processing_error = NULL, updated_at = NOW()
-     WHERE id = $2 AND user_id = $3 AND processing_status = ANY($4::varchar[])
+     WHERE id = $2 AND workspace_id = $3 AND processing_status = ANY($4::varchar[])
      RETURNING ${MEETING_COLUMNS}`,
-    [nextStatus, meetingId, userId, fromStatuses],
+    [nextStatus, meetingId, workspaceId, fromStatuses],
   );
   return result.rows[0] || null;
 }
@@ -196,42 +226,63 @@ export async function saveTranscript(meetingId, transcriptText, editedByUser) {
 
 export async function saveAnalysis(meetingId, analysis, actionItems) {
   return withTransaction(async (client) => {
+    const meetingRow = await client.query(`SELECT workspace_id FROM meetings WHERE id = $1`, [meetingId]);
+    const workspaceId = meetingRow.rows[0]?.workspace_id || null;
+
+    const verRes = await client.query(
+      `SELECT COALESCE(MAX(version), 0)::int AS max_ver FROM summaries WHERE meeting_id = $1`,
+      [meetingId],
+    );
+    const nextVersion = (verRes.rows[0]?.max_ver || 0) + 1;
+
+    await client.query(
+      `UPDATE summaries SET is_current = FALSE WHERE meeting_id = $1 AND is_current = TRUE`,
+      [meetingId],
+    );
+
     const summaryResult = await client.query(
       `INSERT INTO summaries (
-         meeting_id, short_summary, detailed_summary, discussion_points, decisions,
-         problems, future_plans, key_takeaways, ai_generated, user_edited, truncated
+         meeting_id, version, prompt_version, model_name, approval_status,
+         short_summary, detailed_summary, executive_summary, discussion_points, decisions,
+         problems, future_plans, key_takeaways, topics, chapters, open_questions, commitments,
+         follow_ups, agenda_coverage, ai_generated, user_edited, truncated, is_current
        )
-       VALUES ($1, $2, $3, $4::jsonb, $5::jsonb, $6::jsonb, $7::jsonb, $8::jsonb, TRUE, FALSE, $9)
-       ON CONFLICT (meeting_id) DO UPDATE
-       SET short_summary = EXCLUDED.short_summary,
-           detailed_summary = EXCLUDED.detailed_summary,
-           discussion_points = EXCLUDED.discussion_points,
-           decisions = EXCLUDED.decisions,
-           problems = EXCLUDED.problems,
-           future_plans = EXCLUDED.future_plans,
-           key_takeaways = EXCLUDED.key_takeaways,
-           ai_generated = TRUE,
-           user_edited = FALSE,
-           truncated = EXCLUDED.truncated,
-           updated_at = NOW()
-       RETURNING id, meeting_id, short_summary, detailed_summary, discussion_points, decisions,
-                 problems, future_plans, key_takeaways, ai_generated, user_edited, truncated,
+       VALUES (
+         $1, $2, $3, $4, 'pending_review',
+         $5, $6, $7, $8::jsonb, $9::jsonb,
+         $10::jsonb, $11::jsonb, $12::jsonb, $13::jsonb, $14::jsonb, $15::jsonb, $16::jsonb,
+         $17::jsonb, $18::jsonb, TRUE, FALSE, $19, TRUE
+       )
+       RETURNING id, meeting_id, version, prompt_version, model_name, approval_status,
+                 short_summary, detailed_summary, executive_summary, discussion_points, decisions,
+                 problems, future_plans, key_takeaways, topics, chapters, open_questions, commitments,
+                 follow_ups, agenda_coverage, ai_generated, user_edited, truncated, is_current,
                  created_at, updated_at`,
       [
         meetingId,
+        nextVersion,
+        analysis.promptVersion || 'v1',
+        analysis.modelName || null,
         analysis.shortSummary,
         analysis.detailedSummary,
+        analysis.executiveSummary || analysis.shortSummary,
         JSON.stringify(analysis.discussionPoints),
         JSON.stringify(analysis.decisions),
         JSON.stringify(analysis.problems),
         JSON.stringify(analysis.futurePlans),
         JSON.stringify(analysis.keyTakeaways),
+        JSON.stringify(analysis.topics || []),
+        JSON.stringify(analysis.chapters || []),
+        JSON.stringify(analysis.openQuestions || []),
+        JSON.stringify(analysis.commitments || []),
+        JSON.stringify(analysis.followUps || []),
+        JSON.stringify(analysis.agendaCoverage || []),
         Boolean(analysis.truncated),
       ],
     );
 
     await client.query(
-      `DELETE FROM action_items WHERE meeting_id = $1 AND ai_generated = TRUE`,
+      `DELETE FROM action_items WHERE meeting_id = $1 AND ai_generated = TRUE AND approval_status = 'pending_review'`,
       [meetingId],
     );
 
@@ -239,13 +290,15 @@ export async function saveAnalysis(meetingId, analysis, actionItems) {
     for (const item of actionItems) {
       const inserted = await client.query(
         `INSERT INTO action_items (
-           meeting_id, task_description, assigned_to, deadline, deadline_date, priority, status, ai_generated
+           meeting_id, workspace_id, task_description, assigned_to, deadline, deadline_date,
+           priority, status, ai_generated, approval_status
          )
-         VALUES ($1, $2, $3, $4, $5, $6, 'Pending', TRUE)
-         RETURNING id, meeting_id, task_description, assigned_to, deadline, deadline_date,
-                   priority, status, ai_generated, created_at, updated_at`,
+         VALUES ($1, $2, $3, $4, $5, $6, $7, 'Pending', TRUE, 'pending_review')
+         RETURNING id, meeting_id, workspace_id, task_description, assigned_to, deadline, deadline_date,
+                   priority, status, ai_generated, approval_status, created_at, updated_at`,
         [
           meetingId,
+          workspaceId,
           item.taskDescription,
           item.assignedTo,
           item.deadline,
@@ -279,8 +332,8 @@ export async function updateSummary(meetingId, fields) {
          key_takeaways = $7::jsonb,
          user_edited = TRUE,
          updated_at = NOW()
-     WHERE meeting_id = $8
-     RETURNING id, meeting_id, short_summary, detailed_summary, discussion_points, decisions,
+     WHERE meeting_id = $8 AND is_current = TRUE
+     RETURNING id, meeting_id, version, approval_status, short_summary, detailed_summary, discussion_points, decisions,
                problems, future_plans, key_takeaways, ai_generated, user_edited, truncated,
                created_at, updated_at`,
     [
@@ -297,10 +350,10 @@ export async function updateSummary(meetingId, fields) {
   return result.rows[0] || null;
 }
 
-export async function deleteMeeting(meetingId, userId) {
+export async function deleteMeeting(meetingId, workspaceId) {
   const result = await query(
-    `DELETE FROM meetings WHERE id = $1 AND user_id = $2 RETURNING audio_url`,
-    [meetingId, userId],
+    `DELETE FROM meetings WHERE id = $1 AND workspace_id = $2 RETURNING audio_url, user_id`,
+    [meetingId, workspaceId],
   );
   return result.rows[0] || null;
 }

@@ -27,19 +27,39 @@ try {
   );
   const userId = userResult.rows[0].id;
 
+  const existingWs = await client.query(
+    `SELECT workspace_id FROM workspace_members WHERE user_id = $1 LIMIT 1`,
+    [userId],
+  );
+  let workspaceId = existingWs.rows[0]?.workspace_id;
+  if (!workspaceId) {
+    const ws = await client.query(
+      `INSERT INTO workspaces (name, slug, owner_id)
+       VALUES ($1, $2, $3)
+       RETURNING id`,
+      ['MeetMind Student Workspace', `ws-seed-${userId.slice(0, 8)}`, userId],
+    );
+    workspaceId = ws.rows[0].id;
+    await client.query(
+      `INSERT INTO workspace_members (workspace_id, user_id, role, invited_by)
+       VALUES ($1, $2, 'Owner', $2)`,
+      [workspaceId, userId],
+    );
+  }
+
   const existing = await client.query(
-    `SELECT id FROM meetings WHERE user_id = $1 AND title = $2`,
-    [userId, 'Sprint Planning – Login Module'],
+    `SELECT id FROM meetings WHERE workspace_id = $1 AND title = $2`,
+    [workspaceId, 'Sprint Planning – Login Module'],
   );
 
   if (!existing.rows[0]) {
     const meeting = await client.query(
       `INSERT INTO meetings (
-         user_id, title, meeting_date, source_type, processing_status, consent_acknowledged
+         user_id, workspace_id, title, meeting_date, source_type, processing_status, consent_acknowledged, consent_by, consent_recorded_at
        )
-       VALUES ($1, $2, DATE '2026-12-02', 'text', 'transcribed', TRUE)
+       VALUES ($1, $2, $3, DATE '2026-12-02', 'text', 'transcribed', TRUE, $1, NOW())
        RETURNING id`,
-      [userId, 'Sprint Planning – Login Module'],
+      [userId, workspaceId, 'Sprint Planning – Login Module'],
     );
     const meetingId = meeting.rows[0].id;
     for (const name of ['Priya', 'Amit', 'Rahul']) {

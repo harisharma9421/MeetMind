@@ -1,21 +1,27 @@
 import { query, withTransaction } from '../config/db.js';
 
-export async function createConversation(userId, title) {
+export async function createConversation(userId, title, { workspaceId = null, projectId = null, meetingId = null } = {}) {
   const result = await query(
-    `INSERT INTO conversations (user_id, title)
-     VALUES ($1, $2)
-     RETURNING id, user_id, title, created_at`,
-    [userId, title || 'New conversation'],
+    `INSERT INTO conversations (user_id, workspace_id, project_id, meeting_id, title)
+     VALUES ($1, $2, $3, $4, $5)
+     RETURNING id, user_id, workspace_id, project_id, meeting_id, title, created_at`,
+    [userId, workspaceId, projectId, meetingId, title || 'New conversation'],
   );
   return result.rows[0];
 }
 
-export async function findConversation(conversationId, userId) {
+export async function findConversation(conversationId, userId, workspaceId = null) {
+  const params = [conversationId, userId];
+  let wsClause = '';
+  if (workspaceId) {
+    params.push(workspaceId);
+    wsClause = `AND (workspace_id = $${params.length} OR workspace_id IS NULL)`;
+  }
   const result = await query(
-    `SELECT id, user_id, title, created_at
+    `SELECT id, user_id, workspace_id, project_id, meeting_id, title, created_at
      FROM conversations
-     WHERE id = $1 AND user_id = $2`,
-    [conversationId, userId],
+     WHERE id = $1 AND user_id = $2 ${wsClause}`,
+    params,
   );
   return result.rows[0] || null;
 }
@@ -27,13 +33,19 @@ export async function deleteConversation(conversationId, userId) {
   );
 }
 
-export async function listConversations(userId) {
+export async function listConversations(userId, workspaceId = null) {
+  const params = [userId];
+  let wsClause = '';
+  if (workspaceId) {
+    params.push(workspaceId);
+    wsClause = `AND (workspace_id = $${params.length} OR workspace_id IS NULL)`;
+  }
   const result = await query(
-    `SELECT id, title, created_at
+    `SELECT id, workspace_id, project_id, meeting_id, title, created_at
      FROM conversations
-     WHERE user_id = $1
+     WHERE user_id = $1 ${wsClause}
      ORDER BY created_at DESC`,
-    [userId],
+    params,
   );
   return result.rows;
 }

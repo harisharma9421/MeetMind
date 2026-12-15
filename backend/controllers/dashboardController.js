@@ -24,7 +24,7 @@ function commandExists(command) {
 }
 
 export async function dashboard(req, res) {
-  const data = await dashboardModel.getStats(req.user.id);
+  const data = await dashboardModel.getStats(req.workspace.id);
   const activity = monthRange();
   for (const row of data.activity) {
     const match = activity.find((item) => item.month === row.month);

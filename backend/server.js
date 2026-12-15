@@ -9,6 +9,8 @@ import dashboardRoutes from './routes/dashboard.routes.js';
 import meetingRoutes from './routes/meeting.routes.js';
 import actionItemRoutes from './routes/actionItem.routes.js';
 import assistantRoutes from './routes/assistant.routes.js';
+import workspaceRoutes from './routes/workspace.routes.js';
+import collaborationRoutes from './routes/collaboration.routes.js';
 import { errorHandler, notFound } from './middleware/error.js';
 
 if (!process.env.JWT_SECRET) {
@@ -21,6 +23,7 @@ ensureUploadDir();
 
 app.use(cors({
   origin: process.env.FRONTEND_ORIGIN || 'http://localhost:5173',
+  allowedHeaders: ['Content-Type', 'Authorization', 'x-workspace-id'],
 }));
 app.use(express.json({ limit: '2mb' }));
 
@@ -34,7 +37,9 @@ app.get('/api/health', async (req, res) => {
 });
 
 app.use('/api/auth', authRoutes);
+app.use('/api/workspaces', workspaceRoutes);
 app.use('/api', dashboardRoutes);
+app.use('/api', collaborationRoutes);
 app.use('/api/meetings', meetingRoutes);
 app.use('/api/action-items', actionItemRoutes);
 app.use('/api/assistant', assistantRoutes);
