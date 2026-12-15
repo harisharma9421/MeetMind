@@ -367,3 +367,207 @@ export async function recoverInterruptedJobs() {
      WHERE processing_status IN ('transcribing', 'summarizing')`,
   );
 }
+
+const SPEAKER_COLORS = ['#4F46E5', '#059669', '#D97706', '#0EA5E9', '#E11D48', '#7C3AED'];
+
+export async function saveRecordingMetadata({
+  meetingId,
+  storageKey,
+  originalFilename,
+  mimeType = null,
+  sizeBytes = null,
+  durationSeconds = null,
+  sampleRate = null,
+  channels = null,
+  codec = null,
+  sha256 = null,
+}) {
+  const result = await query(
+    `INSERT INTO recordings (
+       meeting_id, storage_key, original_filename, mime_type, size_bytes,
+       duration_seconds, sample_rate, channels, codec, sha256
+     )
+     VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)
+     RETURNING id, meeting_id, storage_key, original_filename, mime_type, size_bytes,
+               duration_seconds, sample_rate, channels, codec, created_at`,
+    [
+      meetingId,
+      storageKey,
+      originalFilename,
+      mimeType,
+      sizeBytes,
+      durationSeconds !== null ? Math.round(durationSeconds) : null,
+      sampleRate,
+      channels,
+      codec,
+      sha256,
+    ],
+  );
+  return result.rows[0];
+}
+
+export async function listSpeakers(meetingId) {
+  const result = await query(
+    `SELECT id, meeting_id, speaker_key, display_name, participant_id, color, created_at, updated_at
+     FROM speakers
+     WHERE meeting_id = $1
+     ORDER BY speaker_key ASC`,
+    [meetingId],
+  );
+  return result.rows;
+}
+
+export async function listSegments(meetingId) {
+  const result = await query(
+    `SELECT ts.id, ts.meeting_id, ts.speaker_id, s.speaker_key,
+            s.display_name AS speaker_label, s.color AS speaker_color,
+            ts.segment_index, ts.start_ms, ts.end_ms,
+            ROUND((ts.start_ms / 1000.0)::numeric, 3)::double precision AS start_time,
+            ROUND((ts.end_ms / 1000.0)::numeric, 3)::double precision AS end_time,
+            ts.text, ts.confidence, ts.language, ts.edited_by_user, ts.created_at, ts.updated_at
+     FROM transcript_segments ts
+     LEFT JOIN speakers s ON s.id = ts.speaker_id
+     WHERE ts.meeting_id = $1
+     ORDER BY ts.segment_index ASC, ts.start_ms ASC`,
+    [meetingId],
+  );
+  return result.rows;
+}
+
+export async function saveTranscriptSegments(meetingId, { segments = [], language = null, durationSeconds = null } = {}) {
+  return withTransaction(async (client) => {
+    const existingSpeakersRes = await client.query(
+      `SELECT id, speaker_key, display_name FROM speakers WHERE meeting_id = $1`,
+      [meetingId],
+    );
+    const speakerByKey = new Map(existingSpeakersRes.rows.map((r) => [r.speaker_key, r]));
+
+    for (const seg of segments) {
+      const key = seg.speakerKey ? String(seg.speakerKey).trim() : '';
+      if (!key || speakerByKey.has(key)) continue;
+      const color = SPEAKER_COLORS[speakerByKey.size % SPEAKER_COLORS.length];
+      const displayName = String(seg.speakerLabel || key).trim().slice(0, 120);
+      const inserted = await client.query(
+        `INSERT INTO speakers (meeting_id, speaker_key, display_name, color)
+         VALUES ($1, $2, $3, $4)
+         ON CONFLICT (meeting_id, speaker_key) DO UPDATE SET updated_at = NOW()
+         RETURNING id, speaker_key, display_name`,
+        [meetingId, key, displayName, color],
+      );
+      speakerByKey.set(key, inserted.rows[0]);
+    }
+
+    await client.query(`DELETE FROM transcript_segments WHERE meeting_id = $1`, [meetingId]);
+
+    for (let idx = 0; idx < segments.length; idx += 1) {
+      const seg = segments[idx];
+      const speakerId = seg.speakerKey && speakerByKey.has(seg.speakerKey)
+        ? speakerByKey.get(seg.speakerKey).id
+        : null;
+      const startMs = Math.max(0, Math.round(Number(seg.startTime ?? seg.startMs / 1000 ?? 0) * 1000));
+      const endMs = Math.max(startMs + 50, Math.round(Number(seg.endTime ?? seg.endMs / 1000 ?? 0) * 1000));
+      await client.query(
+        `INSERT INTO transcript_segments (
+           meeting_id, speaker_id, segment_index, start_ms, end_ms, text, confidence, language, edited_by_user
+         )
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, FALSE)`,
+        [
+          meetingId,
+          speakerId,
+          idx,
+          startMs,
+          endMs,
+          String(seg.text || '').trim(),
+          seg.confidence ?? null,
+          seg.language || language || null,
+        ],
+      );
+    }
+
+    if (language || durationSeconds !== null) {
+      await client.query(
+        `UPDATE meetings
+         SET language = COALESCE($1, language),
+             duration_seconds = COALESCE($2, duration_seconds),
+             updated_at = NOW()
+         WHERE id = $3`,
+        [language || null, durationSeconds !== null ? Math.round(durationSeconds) : null, meetingId],
+      );
+    }
+  });
+}
+
+export async function renameSpeaker(meetingId, speakerId, displayName) {
+  return withTransaction(async (client) => {
+    const updated = await client.query(
+      `UPDATE speakers
+       SET display_name = $1, updated_at = NOW()
+       WHERE id = $2 AND meeting_id = $3
+       RETURNING id, meeting_id, speaker_key, display_name, color, updated_at`,
+      [displayName, speakerId, meetingId],
+    );
+    if (!updated.rows[0]) return null;
+
+    await syncFullTranscriptFromSegments(client, meetingId);
+    return updated.rows[0];
+  });
+}
+
+export async function updateSegment(meetingId, segmentId, { text, speakerId }) {
+  return withTransaction(async (client) => {
+    const updated = await client.query(
+      `UPDATE transcript_segments
+       SET text = COALESCE($1, text),
+           speaker_id = CASE WHEN $2::boolean THEN $3 ELSE speaker_id END,
+           edited_by_user = TRUE,
+           updated_at = NOW()
+       WHERE id = $4 AND meeting_id = $5
+       RETURNING id, meeting_id, speaker_id, segment_index, start_ms, end_ms, text, language, edited_by_user, updated_at`,
+      [text ?? null, speakerId !== undefined, speakerId ?? null, segmentId, meetingId],
+    );
+    if (!updated.rows[0]) return null;
+    await syncFullTranscriptFromSegments(client, meetingId);
+    return updated.rows[0];
+  });
+}
+
+async function syncFullTranscriptFromSegments(client, meetingId) {
+  const segs = await client.query(
+    `SELECT ts.text, s.display_name
+     FROM transcript_segments ts
+     LEFT JOIN speakers s ON s.id = ts.speaker_id
+     WHERE ts.meeting_id = $1
+     ORDER BY ts.segment_index ASC, ts.start_ms ASC`,
+    [meetingId],
+  );
+  if (!segs.rows.length) return;
+  const fullText = segs.rows
+    .map((r) => (r.display_name ? `${r.display_name}: ${r.text}` : r.text))
+    .join('\n');
+  await client.query(
+    `INSERT INTO transcripts (meeting_id, transcript_text, edited_by_user)
+     VALUES ($1, $2, TRUE)
+     ON CONFLICT (meeting_id) DO UPDATE
+     SET transcript_text = EXCLUDED.transcript_text,
+         edited_by_user = TRUE,
+         updated_at = NOW()`,
+    [meetingId, fullText],
+  );
+}
+
+export async function getSpeakerParticipation(meetingId) {
+  const result = await query(
+    `SELECT COALESCE(s.id::text, 'unassigned') AS speaker_id,
+            COALESCE(s.display_name, 'Unidentified') AS speaker_label,
+            COALESCE(s.color, '#64748b') AS color,
+            COUNT(*)::int AS segment_count,
+            ROUND((SUM(GREATEST(ts.end_ms - ts.start_ms, 0)) / 1000.0)::numeric, 2)::double precision AS speaking_seconds
+     FROM transcript_segments ts
+     LEFT JOIN speakers s ON s.id = ts.speaker_id
+     WHERE ts.meeting_id = $1
+     GROUP BY s.id, s.display_name, s.color
+     ORDER BY speaking_seconds DESC`,
+    [meetingId],
+  );
+  return result.rows;
+}

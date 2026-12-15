@@ -1,0 +1,13 @@
+{
+  "datasetKey": "librispeech_clean",
+  "repoId": "openslr/librispeech_asr",
+  "config": "clean",
+  "split": "validation",
+  "revision": "default",
+  "license": "CC-BY-4.0",
+  "sourceUrl": "https://huggingface.co/datasets/openslr/librispeech_asr",
+  "sampleCount": 3,
+  "recordsPath": "raw/librispeech_clean/validation/records.jsonl",
+  "sha256": "40b51d8bd1516580d1e8e7a9f1df0efe69a1ca3533228fb5bc7151e39c745b26",
+  "downloadedAt": "2026-12-15T13:56:12.840316+00:00"
+}

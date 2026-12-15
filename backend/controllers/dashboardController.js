@@ -1,6 +1,7 @@
-import { execFile } from 'child_process';
 import * as dashboardModel from '../models/dashboardModel.js';
 import { getAiHealth } from '../services/aiClient.js';
+import { getQueueMetrics } from '../queues/processingQueue.js';
+import { getWorkerHealth } from '../workers/processingWorker.js';
 import { mapRows } from '../utils/case.js';
 
 function monthRange() {
@@ -14,13 +15,6 @@ function monthRange() {
     months.push({ month, label, count: 0 });
   }
   return months;
-}
-
-function commandExists(command) {
-  return new Promise((resolve) => {
-    const locator = process.platform === 'win32' ? 'where.exe' : 'which';
-    execFile(locator, [command], (error) => resolve(!error));
-  });
 }
 
 export async function dashboard(req, res) {
@@ -44,7 +38,16 @@ export async function dashboard(req, res) {
 }
 
 export async function systemStatus(req, res) {
-  const [ai, ffmpeg] = await Promise.all([getAiHealth(), commandExists('ffmpeg')]);
+  const [ai, queueMetrics] = await Promise.all([getAiHealth(), getQueueMetrics()]);
+  const mediaDecoder = ai.mediaDecoder || {
+    ready: false,
+    pyav: false,
+    numpy: false,
+    scipy: false,
+    supportedFormats: [],
+    systemFfmpegRequired: false,
+  };
+
   res.json({
     backend: 'ok',
     aiService: ai.status === 'ok' ? 'ok' : 'unavailable',
@@ -53,6 +56,13 @@ export async function systemStatus(req, res) {
     groqModel: ai.groqModel || null,
     embeddingModel: ai.embeddingModel || null,
     whisperModel: ai.whisperModel || null,
-    ffmpeg,
+    whisper: ai.whisper || null,
+    mediaDecoder,
+    diarization: ai.diarization || null,
+    redis: queueMetrics.redis,
+    bullmq: queueMetrics.bullmq,
+    queues: queueMetrics.queues,
+    workers: getWorkerHealth(),
+    dependencies: ai.dependencies || null,
   });
 }

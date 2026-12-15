@@ -17,6 +17,8 @@ import { AnalyticsPage } from './pages/AnalyticsPage';
 import { ReportsPage } from './pages/ReportsPage';
 import { KnowledgeBasePage } from './pages/KnowledgeBasePage';
 import { EvaluationsPage } from './pages/EvaluationsPage';
+import { JobsPage } from './pages/JobsPage';
+import { DatasetsPage } from './pages/DatasetsPage';
 import { TeamPage } from './pages/TeamPage';
 import { NotificationsPage } from './pages/NotificationsPage';
 import { SettingsPage } from './pages/SettingsPage';
@@ -61,6 +63,8 @@ function AppRoutes() {
                   <Route path="/reports" element={<ReportsPage />} />
                   <Route path="/knowledge-base" element={<KnowledgeBasePage />} />
                   <Route path="/evaluations" element={<EvaluationsPage />} />
+                  <Route path="/datasets" element={<DatasetsPage />} />
+                  <Route path="/jobs" element={<JobsPage />} />
                   <Route path="/team" element={<TeamPage />} />
                   <Route path="/notifications" element={<NotificationsPage />} />
                   <Route path="/settings" element={<SettingsPage />} />

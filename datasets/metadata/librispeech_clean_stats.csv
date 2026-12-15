@@ -1,0 +1,10 @@
+metric,value
+totalSamples,3
+uniqueGroups,1
+uniqueSpeakers,1
+totalAudioDurationSeconds,18.57
+avgTranscriptWords,20.0
+avgSummaryWords,0.0
+missingSummaries,0
+languageDistribution,"{""en"": 3}"
+splitDistribution,"{""validation"": 3}"

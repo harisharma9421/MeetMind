@@ -1,0 +1,13 @@
+{
+  "datasetKey": "dialogsum",
+  "repoId": "knkarthick/dialogsum",
+  "config": "default",
+  "split": "test",
+  "revision": "default",
+  "license": "CC-BY-NC-SA-4.0",
+  "sourceUrl": "https://huggingface.co/datasets/knkarthick/dialogsum",
+  "sampleCount": 10,
+  "recordsPath": "raw/dialogsum/test/records.jsonl",
+  "sha256": "ab2ad05ac953652da07808b06c4d8a1306288890be0c508b381e728a092a9608",
+  "downloadedAt": "2026-12-15T13:49:17.180877+00:00"
+}

@@ -1,0 +1,5 @@
+{"sampleId": "act_001", "transcript": "Ravi will ship the Redis BullMQ worker PR by Friday.", "actionItems": [{"task": "ship the Redis BullMQ worker PR", "assignee": "Ravi", "dueDate": "Friday"}]}
+{"sampleId": "act_002", "transcript": "Anita needs to validate Hindi FLEURS audio subsets before Monday.", "actionItems": [{"task": "validate Hindi FLEURS audio subsets", "assignee": "Anita", "dueDate": "Monday"}]}
+{"sampleId": "act_003", "transcript": "Let us defer the billing migration to next quarter.", "actionItems": []}
+{"sampleId": "act_004", "transcript": "Meera agreed to publish the subtitle export API docs tomorrow.", "actionItems": [{"task": "publish the subtitle export API docs", "assignee": "Meera", "dueDate": "tomorrow"}]}
+{"sampleId": "act_005", "transcript": "Karthik will benchmark Whisper tiny and base models on CPU.", "actionItems": [{"task": "benchmark Whisper tiny and base models on CPU", "assignee": "Karthik", "dueDate": null}]}

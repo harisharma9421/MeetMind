@@ -16,3 +16,18 @@ ai-service/__pycache__/
 
 .DS_Store
 Thumbs.db
+
+datasets/raw/*
+!datasets/raw/.gitkeep
+datasets/processed/*
+!datasets/processed/.gitkeep
+datasets/samples/*.wav
+datasets/samples/*.mp3
+datasets/samples/*.mp4
+datasets/samples/*.flac
+datasets/samples/*.ogg
+datasets/samples/*.webm
+datasets/samples/*.parquet
+evaluation/results/*.jsonl
+.pytest_cache/
+**/.pytest_cache/

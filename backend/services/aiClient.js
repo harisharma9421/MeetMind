@@ -51,11 +51,24 @@ async function request(path, { method = 'GET', body, timeoutMs = 120000 } = {}) 
   return data;
 }
 
-export async function transcribeFile(filePath, filename) {
+export async function transcribeFile(filePath, filename, options = {}) {
   const buffer = await fs.readFile(filePath);
   const form = new FormData();
   form.append('file', new Blob([buffer]), filename || 'recording.wav');
+  if (options.model) form.append('model', options.model);
+  if (options.language) form.append('language', options.language);
+  if (options.diarize !== undefined) form.append('diarize', String(Boolean(options.diarize)));
+  if (options.expectedSpeakers) form.append('expected_speakers', String(options.expectedSpeakers));
+  if (options.wordTimestamps !== undefined) form.append('word_timestamps', String(Boolean(options.wordTimestamps)));
   return request('/ai/transcribe', { method: 'POST', body: form, timeoutMs: 15 * 60 * 1000 });
+}
+
+export async function diarizeFile(filePath, filename, { expectedSpeakers } = {}) {
+  const buffer = await fs.readFile(filePath);
+  const form = new FormData();
+  form.append('file', new Blob([buffer]), filename || 'recording.wav');
+  if (expectedSpeakers) form.append('expected_speakers', String(expectedSpeakers));
+  return request('/ai/diarize', { method: 'POST', body: form, timeoutMs: 10 * 60 * 1000 });
 }
 
 export function indexMeeting(meetingId, userId) {
@@ -86,6 +99,14 @@ export function chatWithAssistant(payload) {
     method: 'POST',
     body: payload,
     timeoutMs: 180000,
+  });
+}
+
+export function runEvaluation(payload) {
+  return request('/ai/evaluate', {
+    method: 'POST',
+    body: payload,
+    timeoutMs: 10 * 60 * 1000,
   });
 }
 

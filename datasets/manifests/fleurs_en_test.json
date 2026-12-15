@@ -1,0 +1,13 @@
+{
+  "datasetKey": "fleurs_en",
+  "repoId": "google/fleurs",
+  "config": "en_us",
+  "split": "test",
+  "revision": "default",
+  "license": "CC-BY-4.0",
+  "sourceUrl": "https://huggingface.co/datasets/google/fleurs",
+  "sampleCount": 3,
+  "recordsPath": "raw/fleurs_en/test/records.jsonl",
+  "sha256": "71200a6f3c43c50870eb11faad49435674ce9b5f68aad33b56b8a89ed30b5438",
+  "downloadedAt": "2026-12-15T13:55:00.743257+00:00"
+}

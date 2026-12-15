@@ -1,83 +1,61 @@
-# MeetMind 2.0 — API Documentation (Baseline + Planned Extensions)
+# MeetMind 2.0 — API Documentation
 
 Base URL (Express API): `http://localhost:5000/api`  
-AI Service Internal URL (FastAPI): `http://127.0.0.1:8000` (requires `x-internal-key` header on `/ai/*`)  
-Authentication: `Authorization: Bearer <JWT>` (except `/api/auth/register`, `/api/auth/login`, `/api/health`)
+AI Service Internal URL (FastAPI): `http://127.0.0.1:8000` (requires `x-internal-key` on `/ai/*`)  
+Authentication: `Authorization: Bearer <JWT>` and optional `x-workspace-id: <UUID>`
 
 ---
 
-## 1. Existing Express API Endpoints (Implemented)
+## 1. Auth & System Health
+- `POST /api/auth/register` — `{ name, email, password }` -> `201 { token, user, workspaceId }`
+- `POST /api/auth/login` — `{ email, password }` -> `200 { token, user, workspaces }`
+- `GET /api/auth/profile` — `200 { user }`
+- `GET /api/health` — Public Express + PostgreSQL liveness
+- `GET /api/system/status` — JWT-protected readiness for PostgreSQL, FastAPI, `mediaDecoder` (PyAV/NumPy/SciPy, supported formats, `systemFfmpegRequired: false`), `whisper`, `diarization`, `groqConfigured`, `redis`, `bullmq`, `queues`, `workers`
 
-### Authentication (`/api/auth`)
-| Method | Path | Auth | Request Body / Params | Response |
-| --- | --- | --- | --- | --- |
-| `POST` | `/api/auth/register` | Public | `{ name, email, password }` | `201`: `{ token, user }` |
-| `POST` | `/api/auth/login` | Public | `{ email, password }` | `200`: `{ token, user }` |
-| `GET` | `/api/auth/profile` | JWT | — | `200`: `{ user }` |
+## 2. Workspaces, Members & Collaboration
+- `GET /api/workspaces`, `POST /api/workspaces`, `GET /api/workspaces/:id/members`, `POST /api/workspaces/:id/invitations`
+- `GET /api/projects`, `POST /api/projects`, `GET /api/notifications`, `POST /api/notifications/read-all`, `GET /api/audit-logs`
 
-### Health & Dashboard (`/api`)
-| Method | Path | Auth | Purpose | Response |
-| --- | --- | --- | --- | --- |
-| `GET` | `/api/health` | Public | Express + PostgreSQL liveness | `200` / `503`: `{ status, database }` |
-| `GET` | `/api/system/status` | JWT | AI service, Groq, embeddings, Whisper, FFmpeg status | `200`: `{ backend, aiService, groqConfigured, groqModel, embeddingModel, whisperModel, ffmpeg }` |
-| `GET` | `/api/dashboard` | JWT | Counts, recent meetings (5), upcoming deadlines (6), 6-month activity | `200`: `{ totalMeetings, totalActionItems, pendingTasks, inProgressTasks, completedTasks, recentMeetings, upcomingDeadlines, activity }` |
+## 3. Meetings, Segments, Speakers & Subtitles (`/api/meetings`)
+- `POST /api/meetings` — Create meeting (requires `consentAcknowledged: true`)
+- `GET /api/meetings?search=&projectId=&status=` — Workspace-scoped meeting list
+- `GET /api/meetings/:id` — Returns `{ meeting, participants, transcript, summary, actionItems, speakers, segments, speakerParticipation, jobs }`
+- `PUT /api/meetings/:id`, `DELETE /api/meetings/:id`
+- `POST /api/meetings/:id/upload` — Multipart upload (`.wav`, `.mp3`, `.mp4`, `.m4a`, `.webm`, `.ogg`, `.flac`, `.aac`, magic-byte verified)
+- `POST /api/meetings/:id/transcribe` — Optional `{ model, language, diarize, expectedSpeakers, wordTimestamps }` -> `202` queued/inline job
+- `POST /api/meetings/:id/summarize` — `202` queued/inline job
+- `POST /api/meetings/:id/reindex` — Rebuild ChromaDB index for meeting
+- `GET /api/meetings/:id/media` — Authenticated media streaming (`Accept-Ranges: bytes`)
+- `GET /api/meetings/:id/segments` — Timestamped segments, speakers & participation breakdown
+- `PUT /api/meetings/:id/segments/:segmentId` — Edit segment text or speaker assignment & resync transcript/index
+- `PUT /api/meetings/:id/speakers/:speakerId` — Rename speaker (`{ displayName }`) & resync transcript/index
+- `GET /api/meetings/:id/transcript/export?format=srt|vtt|txt|json` — Authenticated UTF-8 export (`?speakers=false` optional)
+- `GET /api/meetings/:id/report/pdf` — Download structured PDF meeting report
+- `GET /api/meetings/:id/events` — Authenticated Server-Sent Events stream for active/recent meeting jobs
 
-### Meetings (`/api/meetings`)
-| Method | Path | Auth | Request | Response |
-| --- | --- | --- | --- | --- |
-| `POST` | `/api/meetings` | JWT | `{ title, meetingDate, participants?, transcript?, consentAcknowledged: true }` | `201`: `{ meeting, participants, transcript, summary, actionItems, indexWarning }` |
-| `GET` | `/api/meetings` | JWT | `?search=` | `200`: `{ meetings: [...] }` |
-| `GET` | `/api/meetings/:id` | JWT | — | `200`: `{ meeting, participants, transcript, summary, actionItems }` |
-| `PUT` | `/api/meetings/:id` | JWT | `{ title, meetingDate, participants }` | `200`: full meeting payload |
-| `DELETE` | `/api/meetings/:id` | JWT | — | `200`: `{ message }` (deletes file + Chroma vectors) |
-| `POST` | `/api/meetings/:id/upload` | JWT | Multipart `file` (`.mp3`, `.wav`, `.mp4`, <=100MB) | `200`: full meeting payload |
-| `POST` | `/api/meetings/:id/transcribe` | JWT | — | `202`: `{ message, ...meetingPayload }` |
-| `GET` | `/api/meetings/:id/transcript` | JWT | — | `200`: `{ transcript }` |
-| `PUT` | `/api/meetings/:id/transcript` | JWT | `{ transcriptText }` | `200`: `{ ...meetingPayload, indexWarning }` |
-| `POST` | `/api/meetings/:id/summarize` | JWT | — | `202`: `{ message, ...meetingPayload }` |
-| `PUT` | `/api/meetings/:id/summary` | JWT | `{ shortSummary, detailedSummary, discussionPoints, decisions, problems, futurePlans, keyTakeaways }` | `200`: `{ summary }` |
-| `POST` | `/api/meetings/:id/reindex` | JWT | — | `200`: `{ message }` |
-| `GET` | `/api/meetings/:id/report` | JWT | — | `200`: full meeting payload |
-| `GET` | `/api/meetings/:id/report/pdf` | JWT | — | `200`: `application/pdf` stream |
-| `GET` | `/api/meetings/:id/media` | JWT | — | `200`: media file stream |
+## 4. Background Jobs (`/api/jobs`)
+- `GET /api/jobs` — List workspace processing jobs
+- `GET /api/jobs/:jobId` — Job detail & timestamps
+- `GET /api/jobs/:jobId/events` — Authenticated SSE job progress stream
+- `POST /api/jobs/:jobId/cancel` — Cooperative cancellation (`Member+`)
+- `POST /api/jobs/:jobId/retry` — Re-queue failed/cancelled job (`Member+`)
 
-### Action Items (`/api/action-items`)
-| Method | Path | Auth | Request / Query | Response |
-| --- | --- | --- | --- | --- |
-| `GET` | `/api/action-items` | JWT | `?status=&meetingId=&assignee=&search=` | `200`: `{ actionItems, assignees }` |
-| `POST` | `/api/action-items` | JWT | `{ meetingId, taskDescription, assignedTo?, deadline?, deadlineDate?, priority? }` | `201`: `{ actionItem }` |
-| `PUT` | `/api/action-items/:id` | JWT | `{ taskDescription, assignedTo, deadline, deadlineDate, priority, status }` | `200`: `{ actionItem }` |
-| `DELETE` | `/api/action-items/:id` | JWT | — | `200`: `{ message }` |
-| `GET` | `/api/action-items/export` | JWT | `?status=&meetingId=&assignee=` | `200`: `text/csv` download |
+## 5. Action Items & Assistant (`/api/action-items`, `/api/assistant`)
+- `GET /api/action-items`, `POST /api/action-items`, `PUT /api/action-items/:id`, `DELETE /api/action-items/:id`, `GET /api/action-items/export`
+- `GET /api/assistant/conversations`, `GET /api/assistant/conversations/:id`, `POST /api/assistant/chat`
 
-### AI Assistant (`/api/assistant`)
-| Method | Path | Auth | Request | Response |
-| --- | --- | --- | --- | --- |
-| `GET` | `/api/assistant/conversations` | JWT | — | `200`: `{ conversations }` |
-| `GET` | `/api/assistant/conversations/:id` | JWT | — | `200`: `{ conversation, messages }` |
-| `POST` | `/api/assistant/chat` | JWT | `{ message, conversationId? }` | `200`: `{ conversationId, answer, sources, messages }` |
+## 6. Evaluations & Datasets (`/api/evaluations`, `/api/datasets`)
+- `GET /api/evaluations/runs` — List recorded evaluation runs & metrics in workspace
+- `POST /api/evaluations/runs` — Run benchmark suite (`Admin`/`Owner` only): `{ suite, datasetKey, maxSamples, useGroq?, modelName?, language? }`
+- `GET /api/evaluations/runs/:id` — Single run details
+- `GET /api/evaluations/runs/:id/export?format=json|csv` — Download benchmark report
+- `GET /api/datasets` — Inspect catalogued datasets, download manifests, SHA-256 checksums, and subset stats
 
----
-
-## 2. Existing FastAPI AI Service Endpoints (Internal)
-
-| Method | Path | Auth | Body | Response |
-| --- | --- | --- | --- | --- |
-| `GET` | `/health` | Public | — | `{ status, groqConfigured, groqModel, embeddingModel, whisperModel, databaseConfigured, dependencies }` |
-| `POST` | `/ai/transcribe` | `x-internal-key` | Multipart `file` | `{ transcript }` |
-| `POST` | `/ai/index` | `x-internal-key` | `{ meetingId, userId }` | `{ chunks }` |
-| `DELETE` | `/ai/index` | `x-internal-key` | `{ meetingId, userId }` | `{ message }` |
-| `POST` | `/ai/summarize` | `x-internal-key` | `{ meetingId, userId }` | Structured summary + `actionItems` JSON |
-| `POST` | `/ai/assistant/chat` | `x-internal-key` | `{ userId, message, history }` | `{ answer, sources }` |
-
----
-
-## 3. Planned MeetMind 2.0 API Extensions
-
-- **Auth & Sessions:** `POST /api/auth/refresh`, `POST /api/auth/logout`, `DELETE /api/auth/account`.
-- **Workspaces, Teams & Projects (Phase 7):** `/api/workspaces`, `/api/workspaces/:id/members`, `/api/workspaces/:id/invitations`, `/api/workspaces/:id/teams`, `/api/workspaces/:id/projects`, `/api/workspaces/:id/audit-logs`, `/api/notifications`.
-- **Jobs & Streaming (Phase 4):** `GET /api/jobs/:id`, `POST /api/jobs/:id/cancel`, `POST /api/jobs/:id/retry`, `GET /api/meetings/:id/events` (SSE).
-- **Transcript Segments, Speakers & Exports (Phase 3):** `GET/PUT /api/meetings/:id/segments`, `PUT /api/meetings/:id/speakers/:speakerId`, `GET /api/meetings/:id/transcript/export?format=srt|vtt`.
-- **Intelligence Review & Pre-Meeting Briefings (Phase 5/8):** `POST /api/meetings/:id/summary/approve`, `GET /api/meetings/:id/summary/versions`, `POST /api/projects/:id/briefing`, `GET/PATCH /api/decisions/:id`, `GET/PATCH /api/risks/:id`.
-- **Tasks Collaboration (Phase 8):** `POST /api/action-items/:id/approve`, `GET/POST /api/action-items/:id/comments`, `GET /api/action-items/:id/activity`.
-- **Analytics & Evaluations (Phase 9):** `GET /api/analytics/overview`, `GET /api/evaluations/runs`, `POST /api/evaluations/runs`, `GET /api/evaluations/runs/:id`.
+## 7. FastAPI Internal Endpoints (`127.0.0.1:8000`)
+- `GET /health` — Media decoder, Whisper, Diarization, Groq & DB status
+- `POST /ai/transcribe` — Decodes via PyAV/SciPy + array-based Whisper + optional diarization & alignment
+- `POST /ai/diarize` — Standalone diarization endpoint
+- `POST /ai/summarize` — Groq/LangChain structured intelligence
+- `POST /ai/index`, `DELETE /ai/index`, `POST /ai/assistant/chat`
+- `POST /ai/evaluate` — Executes `evaluation/scripts/run_benchmarks.py` suites & persists metrics

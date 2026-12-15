@@ -1,6 +1,19 @@
 import { useEffect, useRef, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
-import { ArrowRight, CheckCheck, FileAudio, Mic, Mic2, ShieldCheck, Sparkles, Square, Upload, X } from 'lucide-react';
+import {
+  ArrowRight,
+  CheckCheck,
+  FileAudio,
+  Mic,
+  Mic2,
+  Pause,
+  Play,
+  ShieldCheck,
+  Sparkles,
+  Square,
+  Upload,
+  X,
+} from 'lucide-react';
 import { api, messageOf } from '../api';
 import { useWorkspace } from '../context/WorkspaceContext';
 import { Button } from '../components/ui/Button';
@@ -8,6 +21,27 @@ import { Card, PageHeader } from '../components/ui/Card';
 import { ErrorState } from '../components/ui/ErrorState';
 import { FormField, inputClassName } from '../components/ui/FormField';
 import { useToast } from '../components/ui/Toast';
+
+const ACCEPTED_EXT_RE = /\.(wav|mp3|mp4|m4a|webm|ogg|flac|aac)$/i;
+
+function chooseMimeType() {
+  if (typeof MediaRecorder === 'undefined') return '';
+  const candidates = [
+    'audio/webm;codecs=opus',
+    'audio/webm',
+    'audio/ogg;codecs=opus',
+    'audio/mp4',
+  ];
+  return candidates.find((type) => MediaRecorder.isTypeSupported(type)) || '';
+}
+
+function extFromMime(mime) {
+  if (!mime) return 'webm';
+  if (mime.includes('ogg')) return 'ogg';
+  if (mime.includes('mp4')) return 'm4a';
+  if (mime.includes('wav')) return 'wav';
+  return 'webm';
+}
 
 export function RecorderPage() {
   const navigate = useNavigate();
@@ -17,50 +51,78 @@ export function RecorderPage() {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
   const [file, setFile] = useState(null);
+  const [previewUrl, setPreviewUrl] = useState('');
   const [dragging, setDragging] = useState(false);
   const [progress, setProgress] = useState(0);
 
+  const [whisperModel, setWhisperModel] = useState('openai/whisper-base');
+  const [language, setLanguage] = useState('');
+  const [diarize, setDiarize] = useState(true);
+  const [expectedSpeakers, setExpectedSpeakers] = useState('');
+
   // Browser MediaRecorder state
   const [recording, setRecording] = useState(false);
+  const [paused, setPaused] = useState(false);
   const [recordSeconds, setRecordSeconds] = useState(0);
   const mediaRecorderRef = useRef(null);
+  const streamRef = useRef(null);
   const chunksRef = useRef([]);
   const timerRef = useRef(null);
+  const cancelledRef = useRef(false);
 
   useEffect(() => {
     return () => {
       if (timerRef.current) clearInterval(timerRef.current);
+      if (streamRef.current) streamRef.current.getTracks().forEach((t) => t.stop());
       if (mediaRecorderRef.current && mediaRecorderRef.current.state !== 'inactive') {
         mediaRecorderRef.current.stop();
       }
+      if (previewUrl) URL.revokeObjectURL(previewUrl);
     };
-  }, []);
+  }, [previewUrl]);
+
+  function attachFile(nextFile) {
+    if (previewUrl) URL.revokeObjectURL(previewUrl);
+    setFile(nextFile);
+    setPreviewUrl(nextFile ? URL.createObjectURL(nextFile) : '');
+  }
 
   async function startRecording() {
     setError('');
-    if (!navigator.mediaDevices?.getUserMedia) {
-      setError('Browser audio recording is not supported in this browser.');
+    if (!navigator.mediaDevices?.getUserMedia || typeof MediaRecorder === 'undefined') {
+      setError('Browser MediaRecorder audio capture is not supported in this browser.');
       return;
     }
     try {
       const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
-      const mimeType = MediaRecorder.isTypeSupported('audio/webm') ? 'audio/webm' : '';
+      streamRef.current = stream;
+      const mimeType = chooseMimeType();
       const recorder = mimeType ? new MediaRecorder(stream, { mimeType }) : new MediaRecorder(stream);
       chunksRef.current = [];
+      cancelledRef.current = false;
+
       recorder.ondataavailable = (ev) => {
         if (ev.data.size > 0) chunksRef.current.push(ev.data);
       };
       recorder.onstop = () => {
         stream.getTracks().forEach((t) => t.stop());
-        const blob = new Blob(chunksRef.current, { type: recorder.mimeType || 'audio/webm' });
-        // Note: backend Phase 3 will accept webm/ogg directly; for 1.0 compatibility warn if not mp3/wav/mp4 unless Phase 3 lands
-        const recordedFile = new File([blob], `recording-${Date.now()}.wav`, { type: 'audio/wav' });
-        setFile(recordedFile);
-        toast?.info('Browser recording captured and attached.');
+        streamRef.current = null;
+        if (cancelledRef.current) {
+          chunksRef.current = [];
+          return;
+        }
+        const finalMime = recorder.mimeType || mimeType || 'audio/webm';
+        const ext = extFromMime(finalMime);
+        const blob = new Blob(chunksRef.current, { type: finalMime });
+        const recordedFile = new File([blob], `recording-${Date.now()}.${ext}`, { type: finalMime });
+        attachFile(recordedFile);
+        toast?.info(`Recording captured as ${ext.toUpperCase()} (${(recordedFile.size / 1024).toFixed(0)} KB).`);
       };
+
       mediaRecorderRef.current = recorder;
       recorder.start(500);
       setRecordSeconds(0);
+      setPaused(false);
       setRecording(true);
       timerRef.current = setInterval(() => setRecordSeconds((s) => s + 1), 1000);
     } catch (err) {
@@ -68,21 +130,39 @@ export function RecorderPage() {
     }
   }
 
+  function togglePauseRecording() {
+    const rec = mediaRecorderRef.current;
+    if (!rec) return;
+    if (rec.state === 'recording' && typeof rec.pause === 'function') {
+      rec.pause();
+      if (timerRef.current) clearInterval(timerRef.current);
+      setPaused(true);
+    } else if (rec.state === 'paused' && typeof rec.resume === 'function') {
+      rec.resume();
+      timerRef.current = setInterval(() => setRecordSeconds((s) => s + 1), 1000);
+      setPaused(false);
+    }
+  }
+
   function stopRecording() {
     if (timerRef.current) clearInterval(timerRef.current);
     setRecording(false);
+    setPaused(false);
     if (mediaRecorderRef.current && mediaRecorderRef.current.state !== 'inactive') {
       mediaRecorderRef.current.stop();
     }
   }
 
+  function cancelRecording() {
+    cancelledRef.current = true;
+    stopRecording();
+    setRecordSeconds(0);
+    toast?.info('Recording discarded.');
+  }
+
   function choose(next) {
-    if (
-      next &&
-      !['audio/mpeg', 'audio/wav', 'audio/x-wav', 'video/mp4', 'audio/mp4'].includes(next.type) &&
-      !/\.(mp3|wav|mp4)$/i.test(next.name)
-    ) {
-      setError('Choose an MP3, WAV, or MP4 file.');
+    if (next && !ACCEPTED_EXT_RE.test(next.name) && !next.type.startsWith('audio/') && next.type !== 'video/mp4' && next.type !== 'video/webm') {
+      setError('Choose a WAV, MP3, MP4, M4A, WebM, OGG, FLAC, or AAC file.');
       return;
     }
     if (next && next.size > 100 * 1024 * 1024) {
@@ -90,7 +170,7 @@ export function RecorderPage() {
       return;
     }
     setError('');
-    setFile(next || null);
+    attachFile(next || null);
   }
 
   async function submit(event) {
@@ -125,7 +205,12 @@ export function RecorderPage() {
           onUploadProgress: (ev) => setProgress(ev.total ? Math.round((ev.loaded * 100) / ev.total) : 0),
         });
         if (!String(body.transcript || '').trim()) {
-          await api.post(`/meetings/${meetingId}/transcribe`);
+          await api.post(`/meetings/${meetingId}/transcribe`, {
+            model: whisperModel,
+            language: language || undefined,
+            diarize,
+            expectedSpeakers: expectedSpeakers ? Number(expectedSpeakers) : undefined,
+          });
         }
       }
       toast?.success('Meeting created.');
@@ -144,7 +229,7 @@ export function RecorderPage() {
       <PageHeader
         eyebrow="CAPTURE A CONVERSATION"
         title="Meeting recorder & upload"
-        description="Record directly in your browser, upload MP3/WAV/MP4 media, or paste an existing transcript."
+        description="Record directly in your browser (WebM/Opus), upload WAV/MP3/MP4/M4A/WebM/OGG/FLAC/AAC media, or paste an existing transcript."
       />
 
       <ErrorState error={error} />
@@ -206,34 +291,47 @@ export function RecorderPage() {
               </span>
               <div>
                 <h2 className="text-sm font-bold text-slate-900">Audio recording or transcript</h2>
-                <p className="text-xs text-slate-500">Use browser microphone capture, upload a file, or paste transcript text.</p>
+                <p className="text-xs text-slate-500">Capture browser audio, upload compressed/lossless media, or paste transcript text.</p>
               </div>
             </div>
 
             {/* Browser Audio Recorder */}
-            <div className="rounded-xl border border-slate-200 bg-slate-50/70 p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
-              <div className="flex items-center gap-3">
-                <span className={`w-10 h-10 rounded-xl flex items-center justify-center ${recording ? 'bg-rose-100 text-rose-600 animate-pulse' : 'bg-indigo-100 text-indigo-600'}`}>
-                  <Mic size={19} />
-                </span>
-                <div>
-                  <strong className="text-xs font-bold text-slate-900 block">
-                    {recording ? 'Recording microphone audio...' : 'Browser audio recorder'}
-                  </strong>
-                  <span className="font-mono-metric text-xs text-slate-500">
-                    {recording ? `${mm}:${ss} · Click stop when finished` : 'Capture microphone input directly'}
+            <div className="rounded-xl border border-slate-200 bg-slate-50/70 p-4 space-y-3">
+              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+                <div className="flex items-center gap-3">
+                  <span className={`w-10 h-10 rounded-xl flex items-center justify-center ${recording && !paused ? 'bg-rose-100 text-rose-600 animate-pulse' : 'bg-indigo-100 text-indigo-600'}`}>
+                    <Mic size={19} />
                   </span>
+                  <div>
+                    <strong className="text-xs font-bold text-slate-900 block">
+                      {recording ? (paused ? 'Recording paused' : 'Recording microphone audio...') : 'Browser audio recorder'}
+                    </strong>
+                    <span className="font-mono-metric text-xs text-slate-500">
+                      {recording ? `${mm}:${ss} · ${paused ? 'Resume or stop' : 'Click pause or stop when finished'}` : 'Captures WebM/Opus or OGG natively via MediaRecorder'}
+                    </span>
+                  </div>
+                </div>
+                <div className="flex items-center gap-2">
+                  {recording ? (
+                    <>
+                      <Button type="button" variant="secondary" size="sm" onClick={togglePauseRecording}>
+                        {paused ? <Play size={13} /> : <Pause size={13} />}
+                        {paused ? 'Resume' : 'Pause'}
+                      </Button>
+                      <Button type="button" variant="danger" size="sm" onClick={stopRecording}>
+                        <Square size={13} /> Stop
+                      </Button>
+                      <Button type="button" variant="ghost" size="sm" onClick={cancelRecording}>
+                        Cancel
+                      </Button>
+                    </>
+                  ) : (
+                    <Button type="button" variant="secondary" size="sm" onClick={startRecording} disabled={!canEdit}>
+                      <Mic size={14} /> Start recording
+                    </Button>
+                  )}
                 </div>
               </div>
-              {recording ? (
-                <Button variant="danger" size="sm" onClick={stopRecording}>
-                  <Square size={13} /> Stop recording
-                </Button>
-              ) : (
-                <Button variant="secondary" size="sm" onClick={startRecording} disabled={!canEdit}>
-                  <Mic size={14} /> Start recording
-                </Button>
-              )}
             </div>
 
             {/* File Dropzone */}
@@ -259,7 +357,7 @@ export function RecorderPage() {
               <input
                 id="meeting-file"
                 type="file"
-                accept=".mp3,.wav,.mp4,audio/mpeg,audio/wav,video/mp4"
+                accept=".wav,.mp3,.mp4,.m4a,.webm,.ogg,.flac,.aac,audio/*,video/mp4,video/webm"
                 onChange={(e) => choose(e.target.files?.[0])}
                 className="sr-only"
               />
@@ -268,10 +366,10 @@ export function RecorderPage() {
               </span>
               <div className="flex-1 min-w-0">
                 <strong className="text-xs font-bold text-slate-900 block truncate">
-                  {file ? file.name : 'Drop an MP3, WAV, or MP4 recording here'}
+                  {file ? file.name : 'Drop WAV, MP3, MP4, M4A, WebM, OGG, FLAC, or AAC media here'}
                 </strong>
                 <span className="text-xs text-slate-500">
-                  {file ? `${(file.size / (1024 * 1024)).toFixed(2)} MB ready` : 'Up to 100 MB · FFmpeg extracts audio automatically'}
+                  {file ? `${(file.size / (1024 * 1024)).toFixed(2)} MB ready` : 'Up to 100 MB · Decoded in-memory via PyAV + SciPy (no FFmpeg CLI)'}
                 </span>
               </div>
               <label
@@ -291,6 +389,57 @@ export function RecorderPage() {
                 </button>
               )}
             </div>
+
+            {previewUrl && (
+              <div className="rounded-xl border border-slate-200 bg-slate-50 p-3 space-y-1.5">
+                <span className="text-[11px] font-semibold uppercase tracking-wider text-slate-500 block">
+                  Audio preview
+                </span>
+                <audio controls src={previewUrl} className="w-full h-9" />
+              </div>
+            )}
+
+            {/* Transcription & Diarization Options */}
+            {file && (
+              <div className="rounded-xl border border-slate-200 bg-slate-50/50 p-4 grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <FormField label="Whisper model">
+                  <select value={whisperModel} onChange={(e) => setWhisperModel(e.target.value)} className={inputClassName}>
+                    <option value="openai/whisper-tiny">whisper-tiny (fastest CPU)</option>
+                    <option value="openai/whisper-base">whisper-base (default balanced)</option>
+                    <option value="openai/whisper-small">whisper-small (higher accuracy)</option>
+                    <option value="openai/whisper-medium">whisper-medium (heavy)</option>
+                  </select>
+                </FormField>
+                <FormField label="Spoken language" optional>
+                  <select value={language} onChange={(e) => setLanguage(e.target.value)} className={inputClassName}>
+                    <option value="">Auto-detect</option>
+                    <option value="en">English (en)</option>
+                    <option value="hi">Hindi (hi)</option>
+                    <option value="mr">Marathi (mr)</option>
+                    <option value="es">Spanish (es)</option>
+                    <option value="fr">French (fr)</option>
+                    <option value="de">German (de)</option>
+                  </select>
+                </FormField>
+                <label className="flex items-center gap-2 text-xs text-slate-700 pt-1 cursor-pointer">
+                  <input type="checkbox" checked={diarize} onChange={(e) => setDiarize(e.target.checked)} className="h-4 w-4 rounded border-slate-300 text-indigo-600" />
+                  <span>Enable speaker diarization</span>
+                </label>
+                {diarize && (
+                  <FormField label="Expected speakers" optional>
+                    <input
+                      type="number"
+                      min={1}
+                      max={20}
+                      placeholder="Auto"
+                      value={expectedSpeakers}
+                      onChange={(e) => setExpectedSpeakers(e.target.value)}
+                      className={inputClassName}
+                    />
+                  </FormField>
+                )}
+              </div>
+            )}
 
             {busy && file && (
               <div className="space-y-1.5">
@@ -313,7 +462,7 @@ export function RecorderPage() {
             <FormField label="Paste a transcript" optional hint="Up to 200,000 characters.">
               <textarea
                 name="transcript"
-                rows={7}
+                rows={6}
                 maxLength={200000}
                 placeholder="Priya: Let's review our Q4 deliverables..."
                 className={inputClassName}
@@ -328,7 +477,7 @@ export function RecorderPage() {
             </span>
           </label>
 
-          <Button type="submit" size="lg" loading={busy} disabled={!canEdit}>
+          <Button type="submit" size="lg" loading={busy} disabled={!canEdit || recording}>
             {busy && file && progress < 100 ? 'Uploading...' : 'Create meeting'}
             <ArrowRight size={16} />
           </Button>
@@ -341,7 +490,7 @@ export function RecorderPage() {
           <div>
             <h3 className="text-sm font-bold text-slate-900">Private, verifiable workflow</h3>
             <p className="text-xs text-slate-500 mt-1 leading-relaxed">
-              AI outputs are generated only from your saved transcript and can be reviewed or edited before sharing.
+              Background processing runs via durable jobs with real-time SSE telemetry. All transcripts and speaker labels stay editable.
             </p>
           </div>
           <div className="border-t border-slate-100 pt-4 space-y-3 text-xs">
@@ -350,8 +499,8 @@ export function RecorderPage() {
                 <Mic2 size={14} />
               </span>
               <div>
-                <strong className="block text-slate-900">Transcribe</strong>
-                <span className="text-slate-500">Speech becomes searchable text</span>
+                <strong className="block text-slate-900">Timestamped &amp; Diarized</strong>
+                <span className="text-slate-500">Synced segments &amp; speaker attribution</span>
               </div>
             </div>
             <div className="flex items-center gap-3">
@@ -359,8 +508,8 @@ export function RecorderPage() {
                 <Sparkles size={14} />
               </span>
               <div>
-                <strong className="block text-slate-900">Summarize</strong>
-                <span className="text-slate-500">Decisions, points, and takeaways</span>
+                <strong className="block text-slate-900">Structured Intelligence</strong>
+                <span className="text-slate-500">Decisions, risks &amp; evidence links</span>
               </div>
             </div>
             <div className="flex items-center gap-3">
@@ -368,13 +517,13 @@ export function RecorderPage() {
                 <CheckCheck size={14} />
               </span>
               <div>
-                <strong className="block text-slate-900">Accountability</strong>
-                <span className="text-slate-500">Tasks stay strictly grounded</span>
+                <strong className="block text-slate-900">Subtitle Exports</strong>
+                <span className="text-slate-500">SRT, WebVTT, TXT, JSON &amp; PDF</span>
               </div>
             </div>
           </div>
           <div className="border-t border-slate-100 pt-3 flex items-center gap-2 text-[11px] text-emerald-700 font-medium">
-            <ShieldCheck size={14} /> Recordings are never exposed via public URLs.
+            <ShieldCheck size={14} /> Recordings require authenticated workspace access.
           </div>
         </Card>
       </form>

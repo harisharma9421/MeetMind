@@ -1,0 +1,7 @@
+suite,dataset,model,metric,value,unit,samples
+action_extraction_baseline,action_items_gold,deterministic-rule-baseline,precision,1.0,score,5
+action_extraction_baseline,action_items_gold,deterministic-rule-baseline,recall,1.0,score,5
+action_extraction_baseline,action_items_gold,deterministic-rule-baseline,f1,1.0,score,5
+action_extraction_baseline,action_items_gold,deterministic-rule-baseline,assignee_accuracy,1.0,ratio,5
+action_extraction_baseline,action_items_gold,deterministic-rule-baseline,deadline_accuracy,0.6667,ratio,5
+action_extraction_baseline,action_items_gold,deterministic-rule-baseline,avg_latency_ms,0.01,ms,5

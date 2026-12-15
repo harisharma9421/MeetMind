@@ -1,0 +1,23 @@
+{
+  "defaultSampleLimit": 10,
+  "asr": {
+    "defaultModel": "openai/whisper-base",
+    "candidateModels": ["openai/whisper-tiny", "openai/whisper-base"],
+    "datasets": ["fleurs_en", "fleurs_hi", "fleurs_mr", "ami_ihm"]
+  },
+  "diarization": {
+    "datasets": ["ami_ihm"],
+    "collarSeconds": 0.25
+  },
+  "summarization": {
+    "datasets": ["dialogsum", "qmsum"],
+    "baselineModel": "extractive-lead2-baseline"
+  },
+  "actionExtraction": {
+    "dataset": "evaluation/configs/action_items_gold.jsonl"
+  },
+  "rag": {
+    "datasets": ["qmsum"],
+    "topK": 3
+  }
+}

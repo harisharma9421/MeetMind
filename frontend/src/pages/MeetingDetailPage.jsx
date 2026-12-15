@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Link, useNavigate, useParams } from 'react-router-dom';
 import {
   ArrowDownToLine,
@@ -8,20 +8,26 @@ import {
   Check,
   CheckCheck,
   Clock3,
+  Edit3,
   FileAudio,
   FileText,
-  ListTodo,
   LoaderCircle,
   MessageSquare,
   Mic2,
+  Pause,
+  Play,
+  RotateCcw,
   Search,
   Settings,
   Share2,
   Sparkles,
+  Square,
   Trash2,
   Users,
+  Volume2,
+  VolumeX,
 } from 'lucide-react';
-import { api, downloadBlob, messageOf } from '../api';
+import { API_BASE_URL, api, downloadBlob, messageOf } from '../api';
 import { useWorkspace } from '../context/WorkspaceContext';
 import { dateLabel, dateTimeLabel } from '../utils/format';
 import { Button } from '../components/ui/Button';
@@ -34,6 +40,13 @@ import { ConfirmDialog } from '../components/ui/ConfirmDialog';
 import { FormField, inputClassName } from '../components/ui/FormField';
 import { TableSkeleton } from '../components/ui/Skeleton';
 import { useToast } from '../components/ui/Toast';
+
+function formatTimestamp(seconds) {
+  const s = Math.max(0, Math.floor(Number(seconds) || 0));
+  const m = Math.floor(s / 60);
+  const rem = s % 60;
+  return `${String(m).padStart(2, '0')}:${String(rem).padStart(2, '0')}`;
+}
 
 export function MeetingDetailPage() {
   const { id } = useParams();
@@ -49,7 +62,12 @@ export function MeetingDetailPage() {
 
   const [transcript, setTranscript] = useState('');
   const [transcriptSearch, setTranscriptSearch] = useState('');
+  const [speakerFilter, setSpeakerFilter] = useState('all');
   const [editingTranscript, setEditingTranscript] = useState(false);
+  const [editingSegmentId, setEditingSegmentId] = useState(null);
+  const [segmentDraft, setSegmentDraft] = useState('');
+  const [renamingSpeakerId, setRenamingSpeakerId] = useState(null);
+  const [speakerNameDraft, setSpeakerNameDraft] = useState('');
 
   const [summaryDraft, setSummaryDraft] = useState(null);
   const [editingSummary, setEditingSummary] = useState(false);
@@ -59,6 +77,20 @@ export function MeetingDetailPage() {
   const [sharingOpen, setSharingOpen] = useState(false);
   const [confirmDelete, setConfirmDelete] = useState(false);
   const [commentBody, setCommentBody] = useState('');
+
+  // Authenticated audio playback & transcript synchronization state
+  const audioRef = useRef(null);
+  const segmentRefs = useRef({});
+  const [mediaBlobUrl, setMediaBlobUrl] = useState('');
+  const [playing, setPlaying] = useState(false);
+  const [currentTime, setCurrentTime] = useState(0);
+  const [duration, setDuration] = useState(0);
+  const [playbackRate, setPlaybackRate] = useState(1);
+  const [muted, setMuted] = useState(false);
+  const [autoScroll, setAutoScroll] = useState(true);
+
+  // Real-time SSE job status state
+  const [liveJob, setLiveJob] = useState(null);
 
   const load = useCallback(async () => {
     try {
@@ -82,12 +114,153 @@ export function MeetingDetailPage() {
     load();
   }, [load]);
 
+  // Fetch authenticated audio stream into an object URL for reliable seeking without public URLs
+  useEffect(() => {
+    const audioUrl = payload?.meeting?.audioUrl;
+    if (!audioUrl) {
+      setMediaBlobUrl((prev) => {
+        if (prev) URL.revokeObjectURL(prev);
+        return '';
+      });
+      return;
+    }
+
+    let cancelled = false;
+    let createdUrl = '';
+    api
+      .get(`/meetings/${id}/media`, { responseType: 'blob' })
+      .then((res) => {
+        if (cancelled) return;
+        createdUrl = URL.createObjectURL(res.data);
+        setMediaBlobUrl((prev) => {
+          if (prev) URL.revokeObjectURL(prev);
+          return createdUrl;
+        });
+      })
+      .catch(() => {
+        // Optional playback if media file missing on disk
+      });
+
+    return () => {
+      cancelled = true;
+      if (createdUrl) URL.revokeObjectURL(createdUrl);
+    };
+  }, [id, payload?.meeting?.audioUrl]);
+
+  // Authenticated fetch-based SSE listener for active jobs (JWT stays in Authorization header)
+  const latestJob = payload?.jobs?.[0] || null;
+  const activeJobId = liveJob?.status && ['queued', 'processing'].includes(liveJob.status)
+    ? liveJob.jobId
+    : latestJob && ['queued', 'processing'].includes(latestJob.status)
+      ? latestJob.id
+      : null;
+
   useEffect(() => {
     const status = payload?.meeting?.processingStatus;
-    if (!status || !['transcribing', 'summarizing'].includes(status)) return;
-    const timer = setInterval(load, 4000);
-    return () => clearInterval(timer);
-  }, [payload?.meeting?.processingStatus, load]);
+    if (!activeJobId && !['transcribing', 'summarizing'].includes(status)) return;
+
+    const controller = new AbortController();
+    let reconnectTimer = null;
+    let attempt = 0;
+
+    async function connectSse() {
+      const token = localStorage.getItem('meetmind_token');
+      const workspaceId = localStorage.getItem('meetmind_workspace_id');
+      try {
+        const resp = await fetch(`${API_BASE_URL}/meetings/${id}/events`, {
+          headers: {
+            ...(token ? { Authorization: `Bearer ${token}` } : {}),
+            ...(workspaceId ? { 'x-workspace-id': workspaceId } : {}),
+          },
+          signal: controller.signal,
+        });
+        if (!resp.ok || !resp.body) throw new Error('SSE unavailable');
+
+        attempt = 0;
+        const reader = resp.body.getReader();
+        const decoder = new TextDecoder();
+        let buffer = '';
+
+        while (!controller.signal.aborted) {
+          const { value, done } = await reader.read();
+          if (done) break;
+          buffer += decoder.decode(value, { stream: true });
+          const frames = buffer.split('\n\n');
+          buffer = frames.pop() || '';
+          for (const frame of frames) {
+            const dataLine = frame
+              .split('\n')
+              .find((l) => l.startsWith('data:'));
+            if (!dataLine) continue;
+            try {
+              const evt = JSON.parse(dataLine.slice(5).trim());
+              if (evt && evt.jobId) {
+                setLiveJob(evt);
+                if (['completed', 'failed', 'cancelled'].includes(evt.status)) {
+                  load();
+                }
+              }
+            } catch {
+              // Ignore malformed heartbeat
+            }
+          }
+        }
+      } catch {
+        if (!controller.signal.aborted) {
+          attempt += 1;
+          const delayMs = Math.min(1000 * 2 ** attempt, 10000);
+          reconnectTimer = setTimeout(connectSse, delayMs);
+        }
+      }
+    }
+
+    connectSse();
+    return () => {
+      controller.abort();
+      if (reconnectTimer) clearTimeout(reconnectTimer);
+    };
+  }, [id, activeJobId, payload?.meeting?.processingStatus, load]);
+
+  const segments = useMemo(() => payload?.segments || [], [payload?.segments]);
+
+  const activeSegmentId = useMemo(() => {
+    if (!segments.length) return null;
+    const match = segments.find((seg) => currentTime >= Number(seg.startTime) && currentTime <= Number(seg.endTime));
+    return match?.id || null;
+  }, [segments, currentTime]);
+
+  useEffect(() => {
+    if (!autoScroll || !activeSegmentId) return;
+    const el = segmentRefs.current[activeSegmentId];
+    if (el && typeof el.scrollIntoView === 'function') {
+      el.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+    }
+  }, [activeSegmentId, autoScroll]);
+
+  function seekTo(seconds) {
+    const audio = audioRef.current;
+    if (!audio) return;
+    audio.currentTime = Math.max(0, Number(seconds) || 0);
+    setCurrentTime(audio.currentTime);
+    if (audio.paused) {
+      audio.play().catch(() => {});
+    }
+  }
+
+  function togglePlay() {
+    const audio = audioRef.current;
+    if (!audio) return;
+    if (audio.paused) {
+      audio.play().catch(() => {});
+    } else {
+      audio.pause();
+    }
+  }
+
+  function changePlaybackRate(rate) {
+    setPlaybackRate(rate);
+    if (audioRef.current) audioRef.current.playbackRate = rate;
+  }
 
   async function runAction(action, successMessage) {
     setBusy(true);
@@ -98,6 +271,32 @@ export function MeetingDetailPage() {
       await load();
     } catch (err) {
       setError(messageOf(err));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function cancelCurrentJob(jobId) {
+    setBusy(true);
+    try {
+      await api.post(`/jobs/${jobId}/cancel`);
+      toast?.info('Cancellation requested.');
+      await load();
+    } catch (err) {
+      toast?.error(messageOf(err));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function retryJob(jobId) {
+    setBusy(true);
+    try {
+      await api.post(`/jobs/${jobId}/retry`);
+      toast?.success('Job re-queued.');
+      await load();
+    } catch (err) {
+      toast?.error(messageOf(err));
     } finally {
       setBusy(false);
     }
@@ -114,6 +313,47 @@ export function MeetingDetailPage() {
       setError(messageOf(err));
     } finally {
       setBusy(false);
+    }
+  }
+
+  async function saveSegmentEdit(segmentId) {
+    setBusy(true);
+    try {
+      await api.put(`/meetings/${id}/segments/${segmentId}`, { text: segmentDraft });
+      setEditingSegmentId(null);
+      toast?.success('Segment updated.');
+      await load();
+    } catch (err) {
+      toast?.error(messageOf(err));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function saveSpeakerRename(speakerId) {
+    if (!speakerNameDraft.trim()) return;
+    setBusy(true);
+    try {
+      await api.put(`/meetings/${id}/speakers/${speakerId}`, { displayName: speakerNameDraft.trim() });
+      setRenamingSpeakerId(null);
+      toast?.success('Speaker label updated across transcript.');
+      await load();
+    } catch (err) {
+      toast?.error(messageOf(err));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function exportSubtitles(format) {
+    try {
+      const { data } = await api.get(`/meetings/${id}/transcript/export?format=${format}`, {
+        responseType: 'blob',
+      });
+      const slug = payload.meeting.title.replace(/[^a-z0-9-_]+/gi, '-') || 'transcript';
+      downloadBlob(data, `${slug}.${format}`);
+    } catch (err) {
+      toast?.error(messageOf(err));
     }
   }
 
@@ -226,7 +466,26 @@ export function MeetingDetailPage() {
 
   const meeting = payload.meeting;
   const summary = summaryDraft || payload.summary;
-  const processing = ['transcribing', 'summarizing'].includes(meeting.processingStatus);
+  const speakers = payload.speakers || [];
+  const participation = payload.speakerParticipation || [];
+  const totalSpeakingSeconds = participation.reduce((acc, s) => acc + Number(s.speakingSeconds || 0), 0);
+
+  const displayedJobStatus = liveJob?.status || latestJob?.status;
+  const processing =
+    ['transcribing', 'summarizing'].includes(meeting.processingStatus) ||
+    ['queued', 'processing'].includes(displayedJobStatus);
+
+  const filteredSegments = segments.filter((seg) => {
+    if (speakerFilter !== 'all' && String(seg.speakerId || '') !== speakerFilter) return false;
+    if (transcriptSearch.trim()) {
+      const q = transcriptSearch.toLowerCase();
+      return (
+        String(seg.text || '').toLowerCase().includes(q) ||
+        String(seg.speakerLabel || '').toLowerCase().includes(q)
+      );
+    }
+    return true;
+  });
 
   const filteredLines = transcript
     ? transcript.split('\n').filter((line) => !transcriptSearch.trim() || line.toLowerCase().includes(transcriptSearch.toLowerCase()))
@@ -290,42 +549,213 @@ export function MeetingDetailPage() {
         </div>
       )}
 
-      {processing && (
-        <div className="rounded-xl border border-indigo-200 bg-indigo-50 px-4 py-3 flex items-center gap-3 text-xs text-indigo-800">
-          <LoaderCircle size={16} className="animate-spin shrink-0" />
-          <span className="font-medium">
-            {meeting.processingStatus === 'transcribing'
-              ? 'Whisper is transcribing your recording...'
-              : 'MeetMind is generating the structured summary and action items...'}
-          </span>
-          <span className="ml-auto text-indigo-500">Auto-refreshing</span>
-        </div>
+      {/* Real-time SSE Background Processing Banner */}
+      {(processing || (latestJob && ['failed', 'cancelled'].includes(latestJob.status))) && (
+        <Card className="p-4 border-indigo-200 bg-indigo-50/70 space-y-2.5">
+          <div className="flex flex-wrap items-center gap-3 text-xs">
+            {processing ? (
+              <LoaderCircle size={16} className="animate-spin text-indigo-600 shrink-0" />
+            ) : (
+              <FileAudio size={16} className="text-amber-600 shrink-0" />
+            )}
+            <div className="flex-1 min-w-0">
+              <strong className="text-slate-900 block">
+                {liveJob?.message ||
+                  (displayedJobStatus === 'failed'
+                    ? `Processing failed: ${latestJob?.errorMessage || 'Check AI service health'}`
+                    : displayedJobStatus === 'cancelled'
+                      ? 'Background processing cancelled'
+                      : meeting.processingStatus === 'transcribing'
+                        ? 'Whisper audio transcription & diarization in progress...'
+                        : 'Generating structured AI summary and action items...')}
+              </strong>
+              <span className="font-mono-metric text-[11px] text-slate-600">
+                Stage: {liveJob?.stage || latestJob?.stageLabel || meeting.processingStatus}
+                {typeof (liveJob?.progress ?? latestJob?.progressPct) === 'number'
+                  ? ` · ${liveJob?.progress ?? latestJob?.progressPct}%`
+                  : ''}
+              </span>
+            </div>
+            {canEdit && processing && (liveJob?.jobId || latestJob?.id) && (
+              <Button variant="secondary" size="sm" disabled={busy} onClick={() => cancelCurrentJob(liveJob?.jobId || latestJob.id)}>
+                <Square size={12} /> Cancel
+              </Button>
+            )}
+            {canEdit && !processing && latestJob && ['failed', 'cancelled'].includes(latestJob.status) && (
+              <Button variant="secondary" size="sm" disabled={busy} onClick={() => retryJob(latestJob.id)}>
+                <RotateCcw size={12} /> Retry job
+              </Button>
+            )}
+          </div>
+          {processing && typeof (liveJob?.progress ?? latestJob?.progressPct) === 'number' && (
+            <div className="h-1.5 rounded-full bg-indigo-100 overflow-hidden">
+              <div
+                className="h-full bg-indigo-600 transition-all duration-300"
+                style={{ width: `${Math.min(100, Math.max(5, liveJob?.progress ?? latestJob?.progressPct ?? 5))}%` }}
+              />
+            </div>
+          )}
+        </Card>
+      )}
+
+      {/* Authenticated Audio Sync Player */}
+      {mediaBlobUrl && (
+        <Card className="p-4 space-y-2.5">
+          <audio
+            ref={audioRef}
+            src={mediaBlobUrl}
+            onPlay={() => setPlaying(true)}
+            onPause={() => setPlaying(false)}
+            onLoadedMetadata={(e) => setDuration(e.currentTarget.duration || 0)}
+            onTimeUpdate={(e) => setCurrentTime(e.currentTarget.currentTime || 0)}
+          />
+          <div className="flex flex-wrap items-center gap-3">
+            <Button type="button" variant="secondary" size="sm" onClick={togglePlay} aria-label={playing ? 'Pause audio' : 'Play audio'}>
+              {playing ? <Pause size={14} /> : <Play size={14} />}
+              {playing ? 'Pause' : 'Play'}
+            </Button>
+            <span className="font-mono-metric text-xs text-slate-600 min-w-[92px]">
+              {formatTimestamp(currentTime)} / {formatTimestamp(duration)}
+            </span>
+            <input
+              type="range"
+              min={0}
+              max={duration || 100}
+              step={0.1}
+              value={currentTime}
+              onChange={(e) => seekTo(Number(e.target.value))}
+              aria-label="Audio seek position"
+              className="flex-1 min-w-[140px] accent-indigo-600 cursor-pointer"
+            />
+            <div className="flex items-center gap-1">
+              {[0.75, 1, 1.25, 1.5, 2].map((rate) => (
+                <button
+                  key={rate}
+                  type="button"
+                  onClick={() => changePlaybackRate(rate)}
+                  className={`px-2 py-1 rounded text-[11px] font-mono-metric font-semibold cursor-pointer ${
+                    playbackRate === rate
+                      ? 'bg-indigo-600 text-white'
+                      : 'bg-slate-100 text-slate-600 hover:bg-slate-200'
+                  }`}
+                >
+                  {rate}x
+                </button>
+              ))}
+            </div>
+            <button
+              type="button"
+              onClick={() => {
+                const next = !muted;
+                setMuted(next);
+                if (audioRef.current) audioRef.current.muted = next;
+              }}
+              aria-label={muted ? 'Unmute audio' : 'Mute audio'}
+              className="p-1.5 rounded-lg text-slate-500 hover:bg-slate-100"
+            >
+              {muted ? <VolumeX size={15} /> : <Volume2 size={15} />}
+            </button>
+          </div>
+        </Card>
       )}
 
       {/* Two-Column Workspace */}
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-5 items-start">
-        {/* Left: Transcript Editor & Comments */}
+        {/* Left: Transcript & Speakers */}
         <div className="lg:col-span-7 space-y-5">
+          {/* Speaker Management & Participation Panel */}
+          {speakers.length > 0 && (
+            <Card>
+              <CardHeader title="Speakers & participation" subtitle={`${speakers.length} detected speakers · click rename to assign real participant names`} />
+              <div className="p-4 space-y-2.5">
+                {speakers.map((spk) => {
+                  const stats = participation.find((p) => p.speakerId === spk.id);
+                  const pct = totalSpeakingSeconds > 0 && stats
+                    ? Math.round((Number(stats.speakingSeconds) / totalSpeakingSeconds) * 100)
+                    : 0;
+                  return (
+                    <div key={spk.id} className="flex flex-wrap items-center justify-between gap-3 text-xs border border-slate-100 rounded-xl px-3 py-2 bg-slate-50/50">
+                      <div className="flex items-center gap-2 min-w-0">
+                        <span className="w-2.5 h-2.5 rounded-full shrink-0" style={{ backgroundColor: spk.color || '#6366f1' }} />
+                        {renamingSpeakerId === spk.id ? (
+                          <div className="flex items-center gap-1.5">
+                            <input
+                              value={speakerNameDraft}
+                              onChange={(e) => setSpeakerNameDraft(e.target.value)}
+                              className="h-7 px-2 rounded border border-slate-300 text-xs bg-white"
+                              placeholder="Enter speaker name"
+                            />
+                            <Button size="sm" disabled={busy} onClick={() => saveSpeakerRename(spk.id)}>Save</Button>
+                            <Button variant="ghost" size="sm" onClick={() => setRenamingSpeakerId(null)}>Cancel</Button>
+                          </div>
+                        ) : (
+                          <>
+                            <strong className="text-slate-900 truncate">{spk.displayName}</strong>
+                            {canEdit && (
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  setRenamingSpeakerId(spk.id);
+                                  setSpeakerNameDraft(spk.displayName);
+                                }}
+                                aria-label={`Rename ${spk.displayName}`}
+                                className="text-slate-400 hover:text-indigo-600 p-1 cursor-pointer"
+                              >
+                                <Edit3 size={12} />
+                              </button>
+                            )}
+                          </>
+                        )}
+                      </div>
+                      <div className="flex items-center gap-3 ml-auto">
+                        {stats && (
+                          <span className="font-mono-metric text-[11px] text-slate-500">
+                            {stats.speakingSeconds}s ({pct}%) · {stats.segmentCount} segs
+                          </span>
+                        )}
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            </Card>
+          )}
+
           <Card>
             <CardHeader
               title="Transcript"
-              subtitle={payload.transcript?.editedByUser ? 'Reviewed & edited' : payload.transcript ? 'Saved transcript' : 'No transcript yet'}
+              subtitle={
+                segments.length
+                  ? `${segments.length} timestamped segments`
+                  : payload.transcript?.editedByUser
+                    ? 'Reviewed & edited'
+                    : payload.transcript
+                      ? 'Saved transcript'
+                      : 'No transcript yet'
+              }
               action={
-                payload.transcript && canEdit && (
-                  <div className="flex items-center gap-2">
-                    {!editingTranscript && (
+                payload.transcript && (
+                  <div className="flex items-center gap-1.5 flex-wrap">
+                    {['srt', 'vtt', 'txt', 'json'].map((fmt) => (
+                      <Button key={fmt} variant="ghost" size="sm" onClick={() => exportSubtitles(fmt)}>
+                        .{fmt.toUpperCase()}
+                      </Button>
+                    ))}
+                    {canEdit && !editingTranscript && (
                       <Button variant="ghost" size="sm" onClick={() => setEditingTranscript(true)}>
-                        Edit transcript
+                        Edit full text
                       </Button>
                     )}
-                    <Button
-                      variant="secondary"
-                      size="sm"
-                      disabled={busy || processing}
-                      onClick={() => runAction('reindex', 'Transcript added to semantic search.')}
-                    >
-                      Rebuild index
-                    </Button>
+                    {canEdit && (
+                      <Button
+                        variant="secondary"
+                        size="sm"
+                        disabled={busy || processing}
+                        onClick={() => runAction('reindex', 'Transcript added to semantic search.')}
+                      >
+                        Rebuild index
+                      </Button>
+                    )}
                   </div>
                 )
               }
@@ -359,26 +789,127 @@ export function MeetingDetailPage() {
                   </div>
                 ) : (
                   <div className="space-y-3">
-                    <div className="relative">
-                      <Search size={14} className="absolute left-3 top-1/2 -translate-y-1/2 text-slate-400" />
-                      <input
-                        value={transcriptSearch}
-                        onChange={(e) => setTranscriptSearch(e.target.value)}
-                        placeholder="Search transcript lines..."
-                        className="w-full h-8 pl-8 pr-3 rounded-lg border border-slate-200 bg-slate-50 text-xs focus:bg-white focus:outline-none focus:ring-2 focus:ring-indigo-500/20"
-                      />
-                    </div>
-                    <div className="max-h-[420px] overflow-y-auto rounded-xl border border-slate-200 bg-slate-50/40 p-4 space-y-2 text-xs text-slate-700 leading-relaxed">
-                      {filteredLines.length ? (
-                        filteredLines.map((line, idx) => (
-                          <p key={idx} className="whitespace-pre-wrap">
-                            {line || '\u00A0'}
-                          </p>
-                        ))
-                      ) : (
-                        <p className="text-slate-400">No transcript lines match "{transcriptSearch}".</p>
+                    <div className="flex flex-wrap items-center gap-2">
+                      <div className="relative flex-1 min-w-[180px]">
+                        <Search size={14} className="absolute left-3 top-1/2 -translate-y-1/2 text-slate-400" />
+                        <input
+                          value={transcriptSearch}
+                          onChange={(e) => setTranscriptSearch(e.target.value)}
+                          placeholder="Search transcript..."
+                          className="w-full h-8 pl-8 pr-3 rounded-lg border border-slate-200 bg-slate-50 text-xs focus:bg-white focus:outline-none focus:ring-2 focus:ring-indigo-500/20"
+                        />
+                      </div>
+                      {speakers.length > 0 && (
+                        <select
+                          value={speakerFilter}
+                          onChange={(e) => setSpeakerFilter(e.target.value)}
+                          className="h-8 px-2.5 rounded-lg border border-slate-200 bg-slate-50 text-xs text-slate-700"
+                        >
+                          <option value="all">All speakers</option>
+                          {speakers.map((s) => (
+                            <option key={s.id} value={s.id}>{s.displayName}</option>
+                          ))}
+                        </select>
+                      )}
+                      {segments.length > 0 && mediaBlobUrl && (
+                        <label className="inline-flex items-center gap-1.5 text-[11px] text-slate-600 px-2 cursor-pointer">
+                          <input
+                            type="checkbox"
+                            checked={autoScroll}
+                            onChange={(e) => setAutoScroll(e.target.checked)}
+                            className="rounded border-slate-300 text-indigo-600"
+                          />
+                          Auto-scroll
+                        </label>
                       )}
                     </div>
+
+                    {segments.length > 0 ? (
+                      <div className="max-h-[460px] overflow-y-auto rounded-xl border border-slate-200 bg-slate-50/40 p-3 space-y-2 text-xs">
+                        {filteredSegments.length ? (
+                          filteredSegments.map((seg) => {
+                            const isActive = activeSegmentId === seg.id;
+                            return (
+                              <div
+                                key={seg.id}
+                                ref={(el) => { segmentRefs.current[seg.id] = el; }}
+                                className={`rounded-lg border p-2.5 transition-colors ${
+                                  isActive
+                                    ? 'border-indigo-400 bg-indigo-50/80'
+                                    : 'border-slate-100 bg-white hover:border-slate-300'
+                                }`}
+                              >
+                                <div className="flex items-center justify-between gap-2 mb-1">
+                                  <div className="flex items-center gap-2">
+                                    <button
+                                      type="button"
+                                      onClick={() => seekTo(seg.startTime)}
+                                      className="font-mono-metric text-[11px] font-semibold px-1.5 py-0.5 rounded bg-slate-100 text-indigo-700 hover:bg-indigo-100 cursor-pointer"
+                                    >
+                                      {formatTimestamp(seg.startTime)} – {formatTimestamp(seg.endTime)}
+                                    </button>
+                                    {seg.speakerLabel && (
+                                      <span className="inline-flex items-center gap-1 font-semibold text-slate-800">
+                                        <span className="w-2 h-2 rounded-full" style={{ backgroundColor: seg.speakerColor || '#6366f1' }} />
+                                        {seg.speakerLabel}
+                                      </span>
+                                    )}
+                                  </div>
+                                  {canEdit && editingSegmentId !== seg.id && (
+                                    <button
+                                      type="button"
+                                      onClick={() => {
+                                        setEditingSegmentId(seg.id);
+                                        setSegmentDraft(seg.text);
+                                      }}
+                                      className="text-slate-400 hover:text-indigo-600 p-1 cursor-pointer"
+                                      aria-label="Edit segment"
+                                    >
+                                      <Edit3 size={12} />
+                                    </button>
+                                  )}
+                                </div>
+                                {editingSegmentId === seg.id ? (
+                                  <div className="space-y-2 mt-1.5">
+                                    <textarea
+                                      rows={2}
+                                      value={segmentDraft}
+                                      onChange={(e) => setSegmentDraft(e.target.value)}
+                                      className={inputClassName}
+                                    />
+                                    <div className="flex justify-end gap-1.5">
+                                      <Button variant="ghost" size="sm" onClick={() => setEditingSegmentId(null)}>Cancel</Button>
+                                      <Button size="sm" disabled={busy} onClick={() => saveSegmentEdit(seg.id)}>Save</Button>
+                                    </div>
+                                  </div>
+                                ) : (
+                                  <p
+                                    onClick={() => mediaBlobUrl && seekTo(seg.startTime)}
+                                    className={`text-slate-700 leading-relaxed ${mediaBlobUrl ? 'cursor-pointer' : ''}`}
+                                  >
+                                    {seg.text}
+                                  </p>
+                                )}
+                              </div>
+                            );
+                          })
+                        ) : (
+                          <p className="text-slate-400 p-2">No segments match your filter.</p>
+                        )}
+                      </div>
+                    ) : (
+                      <div className="max-h-[420px] overflow-y-auto rounded-xl border border-slate-200 bg-slate-50/40 p-4 space-y-2 text-xs text-slate-700 leading-relaxed">
+                        {filteredLines.length ? (
+                          filteredLines.map((line, idx) => (
+                            <p key={idx} className="whitespace-pre-wrap">
+                              {line || '\u00A0'}
+                            </p>
+                          ))
+                        ) : (
+                          <p className="text-slate-400">No transcript lines match "{transcriptSearch}".</p>
+                        )}
+                      </div>
+                    )}
                   </div>
                 )
               ) : (
@@ -620,23 +1151,19 @@ export function MeetingDetailPage() {
       {/* Edit Meeting Modal */}
       {editingMeeting && (
         <Modal title="Edit meeting details" onClose={() => setEditingMeeting(false)}>
-          <form className="space-y-4" onSubmit={saveMeeting}>
-            <FormField label="Meeting title">
-              <input name="title" required maxLength={200} defaultValue={meeting.title} className={inputClassName} />
+          <form onSubmit={saveMeeting} className="space-y-4">
+            <FormField label="Title">
+              <input name="title" defaultValue={meeting.title} required maxLength={200} className={inputClassName} />
             </FormField>
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-              <FormField label="Meeting date">
-                <input name="meetingDate" type="date" required defaultValue={String(meeting.meetingDate).slice(0, 10)} className={inputClassName} />
-              </FormField>
-              <FormField label="Project" optional>
-                <select name="projectId" defaultValue={meeting.projectId || ''} className={inputClassName}>
-                  <option value="">No project</option>
-                  {projects.map((p) => (
-                    <option key={p.id} value={p.id}>{p.name}</option>
-                  ))}
-                </select>
-              </FormField>
-            </div>
+            <FormField label="Date">
+              <input type="date" name="meetingDate" defaultValue={String(meeting.meetingDate).slice(0, 10)} required className={inputClassName} />
+            </FormField>
+            <FormField label="Project">
+              <select name="projectId" defaultValue={meeting.projectId || ''} className={inputClassName}>
+                <option value="">No project</option>
+                {projects.map((p) => <option key={p.id} value={p.id}>{p.name}</option>)}
+              </select>
+            </FormField>
             <FormField label="Participants">
               <input name="participants" defaultValue={payload.participants?.join(', ') || ''} placeholder="Names separated by commas" className={inputClassName} />
             </FormField>

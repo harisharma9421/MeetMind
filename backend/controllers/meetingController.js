@@ -1,10 +1,14 @@
 import fs from 'fs/promises';
+import { createHash } from 'crypto';
 import * as meetingModel from '../models/meetingModel.js';
 import * as actionItemModel from '../models/actionItemModel.js';
+import * as jobModel from '../models/jobModel.js';
 import * as aiClient from '../services/aiClient.js';
+import { enqueueBackgroundJob } from '../queues/processingQueue.js';
 import { buildReportPdf } from '../services/reportService.js';
+import { buildSrt, buildTxt, buildVtt } from '../services/subtitleService.js';
 import { resolveStoredFile } from '../config/paths.js';
-import { sourceTypeFor } from '../middleware/upload.js';
+import { sourceTypeFor, validateUploadedMediaContent } from '../middleware/upload.js';
 import { hasMinRole, isUuid } from '../middleware/rbac.js';
 import { recordAudit } from '../models/collaborationModel.js';
 import { mapRows, toCamel } from '../utils/case.js';
@@ -34,11 +38,15 @@ export async function authorizeUpload(req, res, next) {
 }
 
 async function meetingPayload(meeting) {
-  const [participants, transcript, summary, actionItems] = await Promise.all([
+  const [participants, transcript, summary, actionItems, speakers, segments, speakerParticipation, jobs] = await Promise.all([
     meetingModel.getParticipants(meeting.id),
     meetingModel.getTranscript(meeting.id),
     meetingModel.getSummary(meeting.id),
     actionItemModel.listForMeeting(meeting.id),
+    meetingModel.listSpeakers(meeting.id),
+    meetingModel.listSegments(meeting.id),
+    meetingModel.getSpeakerParticipation(meeting.id),
+    jobModel.listJobsForMeeting(meeting.id, meeting.workspace_id),
   ]);
 
   return {
@@ -47,6 +55,10 @@ async function meetingPayload(meeting) {
     transcript: transcript ? toCamel(transcript) : null,
     summary: summary ? toCamel(summary) : null,
     actionItems: mapRows(actionItems),
+    speakers: mapRows(speakers),
+    segments: mapRows(segments),
+    speakerParticipation: mapRows(speakerParticipation),
+    jobs: mapRows(jobs),
   };
 }
 
@@ -161,11 +173,22 @@ export async function removeMeeting(req, res) {
 
 export async function uploadMedia(req, res) {
   const meeting = await accessibleMeeting(req.params.id, req.workspace.id, req.user.id);
-  if (!req.file) throw httpError(400, 'Choose an MP3, WAV, or MP4 file.');
+  if (!req.file) throw httpError(400, 'Choose an audio or video file (WAV, MP3, MP4, M4A, WebM, OGG, FLAC, AAC).');
   if (['transcribing', 'summarizing'].includes(meeting.processing_status)) {
     await fs.unlink(req.file.path).catch(() => {});
     throw httpError(409, 'Wait until the current processing step finishes.');
   }
+
+  let validation;
+  try {
+    validation = await validateUploadedMediaContent(req.file.path, req.file.originalname);
+  } catch (err) {
+    await fs.unlink(req.file.path).catch(() => {});
+    throw err;
+  }
+
+  const fileBuf = await fs.readFile(req.file.path);
+  const sha256 = createHash('sha256').update(fileBuf).digest('hex');
 
   if (meeting.audio_url) {
     await fs.unlink(resolveStoredFile(meeting.audio_url)).catch(() => {});
@@ -183,6 +206,16 @@ export async function uploadMedia(req, res) {
     sourceType: sourceTypeFor(req.file.originalname),
     nextStatus,
   });
+
+  await meetingModel.saveRecordingMetadata({
+    meetingId: meeting.id,
+    storageKey: req.file.filename,
+    originalFilename: req.file.originalname,
+    mimeType: validation.mimeType || req.file.mimetype || null,
+    sizeBytes: validation.sizeBytes,
+    sha256,
+  });
+
   res.json(await meetingPayload(updated));
 }
 
@@ -199,33 +232,34 @@ export async function transcribe(req, res) {
   );
   if (!locked) throw httpError(409, 'This meeting is already being processed.');
 
+  const options = {
+    model: req.body?.model || undefined,
+    language: req.body?.language || undefined,
+    diarize: req.body?.diarize !== false,
+    expectedSpeakers: req.body?.expectedSpeakers ? Number(req.body.expectedSpeakers) : undefined,
+    wordTimestamps: Boolean(req.body?.wordTimestamps),
+  };
+
+  let enqueued;
+  try {
+    enqueued = await enqueueBackgroundJob({
+      workspaceId: locked.workspace_id,
+      meetingId: locked.id,
+      requestedBy: req.user.id,
+      jobType: 'transcription',
+      idempotencyKey: `transcription:${locked.id}:${locked.audio_url}`,
+      payload: { options },
+    });
+  } catch (error) {
+    await meetingModel.finishProcessing(locked.id, 'failed', error.message, null);
+    throw error;
+  }
+
   res.status(202).json({
-    message: 'Transcription started. This page will update when the transcript is ready.',
+    message: 'Transcription queued. Progress updates stream automatically.',
+    job: toCamel(enqueued.job),
     ...await meetingPayload(locked),
   });
-
-  void runTranscription(locked);
-}
-
-async function runTranscription(meeting) {
-  try {
-    const filePath = resolveStoredFile(meeting.audio_url);
-    const result = await aiClient.transcribeFile(filePath, meeting.original_filename);
-    const text = String(result.transcript || '').trim();
-    if (!text) {
-      throw httpError(422, 'Whisper did not detect speech in this recording.');
-    }
-    await meetingModel.saveTranscript(meeting.id, text, false);
-    const indexError = await safeIndex(meeting.id, meeting.user_id);
-    await meetingModel.finishProcessing(meeting.id, 'transcribed', null, indexError);
-  } catch (error) {
-    await meetingModel.finishProcessing(
-      meeting.id,
-      'failed',
-      error.message || 'Transcription failed.',
-      null,
-    );
-  }
 }
 
 export async function saveTranscript(req, res) {
@@ -259,61 +293,26 @@ export async function summarize(req, res) {
   );
   if (!locked) throw httpError(409, 'This meeting is already being processed.');
 
+  let enqueued;
+  try {
+    enqueued = await enqueueBackgroundJob({
+      workspaceId: locked.workspace_id,
+      meetingId: locked.id,
+      requestedBy: req.user.id,
+      jobType: 'summarization',
+      idempotencyKey: `summarization:${locked.id}:${Date.now()}`,
+      payload: {},
+    });
+  } catch (error) {
+    await meetingModel.finishProcessing(locked.id, 'failed', error.message, locked.index_error);
+    throw error;
+  }
+
   res.status(202).json({
-    message: 'MeetMind is reading the transcript and writing the summary.',
+    message: 'Summarization queued. Progress updates stream automatically.',
+    job: toCamel(enqueued.job),
     ...await meetingPayload(locked),
   });
-
-  void runSummary(locked, meeting.user_id || req.user.id);
-}
-
-async function runSummary(meeting, userId) {
-  try {
-    const analysis = await aiClient.summarizeMeeting(meeting.id, userId);
-    await meetingModel.saveAnalysis(meeting.id, normalizeAnalysis(analysis), normalizeActionItems(analysis.actionItems));
-  } catch (error) {
-    await meetingModel.finishProcessing(
-      meeting.id,
-      'failed',
-      error.message || 'Summary generation failed.',
-      meeting.index_error,
-    );
-  }
-}
-
-function normalizeAnalysis(analysis) {
-  return {
-    shortSummary: clip(analysis.shortSummary || analysis.short_summary, 4000) || NOT_SPECIFIED,
-    detailedSummary: clip(analysis.detailedSummary || analysis.detailed_summary, 12000) || NOT_SPECIFIED,
-    discussionPoints: asStringList(analysis.discussionPoints || analysis.discussion_points),
-    decisions: asStringList(analysis.decisions),
-    problems: asStringList(analysis.problems),
-    futurePlans: asStringList(analysis.futurePlans || analysis.future_plans),
-    keyTakeaways: asStringList(analysis.keyTakeaways || analysis.key_takeaways),
-    truncated: Boolean(analysis.truncated),
-  };
-}
-
-function normalizeActionItems(items) {
-  if (!Array.isArray(items)) return [];
-  return items.slice(0, 25).map((item) => ({
-    taskDescription: clip(item.task || item.taskDescription, 1000),
-    assignedTo: clip(item.assignedTo || item.assigned_to, 120) || NOT_SPECIFIED,
-    deadline: clip(item.deadline, 120) || NOT_SPECIFIED,
-    deadlineDate: safeDate(item.deadlineDate || item.deadline_date),
-    priority: clip(item.priority, 40) || NOT_SPECIFIED,
-  })).filter((item) => item.taskDescription);
-}
-
-function clip(value, max) {
-  const text = String(value ?? '').trim();
-  return text.slice(0, max);
-}
-
-function safeDate(value) {
-  if (!value) return null;
-  const date = String(value).slice(0, 10);
-  return /^\d{4}-\d{2}-\d{2}$/.test(date) ? date : null;
 }
 
 export async function updateSummary(req, res) {
@@ -372,5 +371,99 @@ export async function streamMedia(req, res) {
   } catch {
     throw httpError(404, 'The recording file is no longer available.');
   }
+  res.setHeader('Accept-Ranges', 'bytes');
   res.sendFile(filePath);
+}
+
+export async function getSegments(req, res) {
+  const meeting = await accessibleMeeting(req.params.id, req.workspace.id, req.user.id);
+  const [segments, speakers, speakerParticipation] = await Promise.all([
+    meetingModel.listSegments(meeting.id),
+    meetingModel.listSpeakers(meeting.id),
+    meetingModel.getSpeakerParticipation(meeting.id),
+  ]);
+  res.json({
+    segments: mapRows(segments),
+    speakers: mapRows(speakers),
+    speakerParticipation: mapRows(speakerParticipation),
+  });
+}
+
+export async function updateSegment(req, res) {
+  const meeting = await accessibleMeeting(req.params.id, req.workspace.id, req.user.id);
+  const text = req.body.text !== undefined ? cleanText(req.body.text, { max: 5000, label: 'Segment text' }) : undefined;
+  const speakerId = req.body.speakerId !== undefined ? (req.body.speakerId || null) : undefined;
+  const updated = await meetingModel.updateSegment(meeting.id, req.params.segmentId, { text, speakerId });
+  if (!updated) throw httpError(404, 'Transcript segment not found.');
+  await safeIndex(meeting.id, meeting.user_id || req.user.id);
+  res.json({ segment: toCamel(updated) });
+}
+
+export async function renameSpeaker(req, res) {
+  const meeting = await accessibleMeeting(req.params.id, req.workspace.id, req.user.id);
+  const displayName = cleanText(req.body.displayName, { min: 1, max: 120, label: 'Speaker name' });
+  const updated = await meetingModel.renameSpeaker(meeting.id, req.params.speakerId, displayName);
+  if (!updated) throw httpError(404, 'Speaker not found.');
+  await safeIndex(meeting.id, meeting.user_id || req.user.id);
+  res.json({ speaker: toCamel(updated) });
+}
+
+export async function exportTranscript(req, res) {
+  const meeting = await accessibleMeeting(req.params.id, req.workspace.id, req.user.id);
+  const format = String(req.query.format || 'txt').toLowerCase();
+  const includeSpeakers = req.query.speakers !== 'false';
+  if (!['srt', 'vtt', 'txt', 'json'].includes(format)) {
+    throw httpError(400, 'Format must be srt, vtt, txt, or json.');
+  }
+
+  const [segments, transcript, speakers] = await Promise.all([
+    meetingModel.listSegments(meeting.id),
+    meetingModel.getTranscript(meeting.id),
+    meetingModel.listSpeakers(meeting.id),
+  ]);
+
+  const mappedSegments = mapRows(segments);
+  const baseName = `${meeting.title}`.replace(/[^a-z0-9-_]+/gi, '-').replace(/^-|-$/g, '') || 'transcript';
+
+  if (format === 'json') {
+    res.setHeader('Content-Type', 'application/json; charset=utf-8');
+    res.setHeader('Content-Disposition', `attachment; filename="${baseName}.json"`);
+    res.json({
+      meetingId: meeting.id,
+      title: meeting.title,
+      meetingDate: meeting.meeting_date,
+      language: meeting.language,
+      speakers: mapRows(speakers),
+      segments: mappedSegments,
+      transcriptText: transcript?.transcript_text || '',
+    });
+    return;
+  }
+
+  const fallbackSegments = mappedSegments.length
+    ? mappedSegments
+    : (transcript?.transcript_text || '').split('\n').filter(Boolean).map((line, i) => ({
+        segmentIndex: i,
+        startMs: i * 5000,
+        endMs: (i + 1) * 5000,
+        text: line,
+      }));
+
+  if (format === 'srt') {
+    res.setHeader('Content-Type', 'application/x-subrip; charset=utf-8');
+    res.setHeader('Content-Disposition', `attachment; filename="${baseName}.srt"`);
+    res.send(buildSrt(fallbackSegments, { includeSpeakers }));
+    return;
+  }
+
+  if (format === 'vtt') {
+    res.setHeader('Content-Type', 'text/vtt; charset=utf-8');
+    res.setHeader('Content-Disposition', `attachment; filename="${baseName}.vtt"`);
+    res.send(buildVtt(fallbackSegments, { includeSpeakers }));
+    return;
+  }
+
+  res.setHeader('Content-Type', 'text/plain; charset=utf-8');
+  res.setHeader('Content-Disposition', `attachment; filename="${baseName}.txt"`);
+  res.send(buildTxt(mappedSegments, transcript?.transcript_text || '', { includeSpeakers }));
 }

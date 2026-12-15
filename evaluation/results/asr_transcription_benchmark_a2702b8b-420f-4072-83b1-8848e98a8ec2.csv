@@ -1,0 +1,7 @@
+suite,dataset,model,metric,value,unit,samples
+asr_transcription_benchmark,librispeech_clean,openai/whisper-tiny,wer,0.0667,ratio,3
+asr_transcription_benchmark,librispeech_clean,openai/whisper-tiny,cer,0.0251,ratio,3
+asr_transcription_benchmark,librispeech_clean,openai/whisper-tiny,avg_decode_latency_ms,42.17,ms,3
+asr_transcription_benchmark,librispeech_clean,openai/whisper-tiny,avg_inference_latency_ms,3829.67,ms,3
+asr_transcription_benchmark,librispeech_clean,openai/whisper-tiny,real_time_factor,0.6187,ratio,3
+asr_transcription_benchmark,librispeech_clean,openai/whisper-tiny,peak_memory_mb,328.86,MB,3

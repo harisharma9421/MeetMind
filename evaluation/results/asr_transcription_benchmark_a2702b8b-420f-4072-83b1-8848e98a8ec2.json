@@ -1,0 +1,47 @@
+{
+  "suiteName": "asr_transcription_benchmark",
+  "evaluationType": "transcription",
+  "datasetName": "librispeech_clean",
+  "modelName": "openai/whisper-tiny",
+  "sampleCount": 3,
+  "metrics": [
+    {
+      "name": "wer",
+      "value": 0.0667,
+      "unit": "ratio"
+    },
+    {
+      "name": "cer",
+      "value": 0.0251,
+      "unit": "ratio"
+    },
+    {
+      "name": "avg_decode_latency_ms",
+      "value": 42.17,
+      "unit": "ms"
+    },
+    {
+      "name": "avg_inference_latency_ms",
+      "value": 3829.67,
+      "unit": "ms"
+    },
+    {
+      "name": "real_time_factor",
+      "value": 0.6187,
+      "unit": "ratio"
+    },
+    {
+      "name": "peak_memory_mb",
+      "value": 328.86,
+      "unit": "MB"
+    }
+  ],
+  "runId": "a2702b8b-420f-4072-83b1-8848e98a8ec2",
+  "hardware": {
+    "python": "3.13.7",
+    "platform": "Windows-11-10.0.26200-SP0",
+    "cpuCount": 16,
+    "cudaAvailable": false
+  },
+  "recordedAt": "2026-12-15T13:58:33.938178+00:00"
+}

@@ -1,0 +1,47 @@
+{
+  "suiteName": "action_extraction_baseline",
+  "evaluationType": "action_extraction",
+  "datasetName": "action_items_gold",
+  "modelName": "deterministic-rule-baseline",
+  "sampleCount": 5,
+  "metrics": [
+    {
+      "name": "precision",
+      "value": 1.0,
+      "unit": "score"
+    },
+    {
+      "name": "recall",
+      "value": 1.0,
+      "unit": "score"
+    },
+    {
+      "name": "f1",
+      "value": 1.0,
+      "unit": "score"
+    },
+    {
+      "name": "assignee_accuracy",
+      "value": 1.0,
+      "unit": "ratio"
+    },
+    {
+      "name": "deadline_accuracy",
+      "value": 0.6667,
+      "unit": "ratio"
+    },
+    {
+      "name": "avg_latency_ms",
+      "value": 0.01,
+      "unit": "ms"
+    }
+  ],
+  "runId": "5668b231-bfaa-4c44-bb94-118bf952b863",
+  "hardware": {
+    "python": "3.13.7",
+    "platform": "Windows-11-10.0.26200-SP0",
+    "cpuCount": 16,
+    "cudaAvailable": false
+  },
+  "recordedAt": "2026-12-15T13:57:21.219560+00:00"
+}
