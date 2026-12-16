@@ -1,7 +1,9 @@
 import * as chatModel from '../models/chatModel.js';
+import * as meetingModel from '../models/meetingModel.js';
 import { chatWithAssistant } from '../services/aiClient.js';
 import { mapRows, toCamel } from '../utils/case.js';
 import { httpError } from '../utils/httpError.js';
+import { isUuid } from '../middleware/rbac.js';
 
 export async function listConversations(req, res) {
   const conversations = await chatModel.listConversations(req.user.id, req.workspace.id);
@@ -24,17 +26,28 @@ export async function chat(req, res) {
   if (message.length > 2000) throw httpError(400, 'Messages are limited to 2000 characters.');
 
   let conversationId = req.body.conversationId || null;
+  let existingConversation = null;
   let createdNow = false;
 
+  let scopedMeetingId = req.body.meetingId || null;
+  if (scopedMeetingId !== null) {
+    if (!isUuid(scopedMeetingId)) throw httpError(400, 'Invalid meetingId.');
+    const allowedMeeting = await meetingModel.findAccessible(scopedMeetingId, req.workspace.id, req.user.id);
+    if (!allowedMeeting) throw httpError(404, 'Meeting not found in this workspace.');
+  }
+
   if (conversationId) {
-    const existing = await chatModel.findConversation(conversationId, req.user.id, req.workspace.id);
-    if (!existing) throw httpError(404, 'Conversation not found.');
+    existingConversation = await chatModel.findConversation(conversationId, req.user.id, req.workspace.id);
+    if (!existingConversation) throw httpError(404, 'Conversation not found.');
+    if (!scopedMeetingId && existingConversation.meeting_id) {
+      scopedMeetingId = existingConversation.meeting_id;
+    }
   } else {
     const title = message.length > 72 ? `${message.slice(0, 72)}…` : message;
     const created = await chatModel.createConversation(req.user.id, title, {
       workspaceId: req.workspace.id,
       projectId: req.body.projectId || null,
-      meetingId: req.body.meetingId || null,
+      meetingId: scopedMeetingId,
     });
     conversationId = created.id;
     createdNow = true;
@@ -45,6 +58,8 @@ export async function chat(req, res) {
   try {
     const result = await chatWithAssistant({
       userId: req.user.id,
+      workspaceId: req.workspace.id,
+      meetingId: scopedMeetingId,
       message,
       history: historyRows.map((row) => ({ role: row.role, content: row.message })),
     });
@@ -64,6 +79,7 @@ export async function chat(req, res) {
     const messages = await chatModel.listMessages(conversationId, req.user.id);
     res.json({
       conversationId,
+      meetingId: scopedMeetingId,
       answer,
       sources,
       messages: mapRows(messages),

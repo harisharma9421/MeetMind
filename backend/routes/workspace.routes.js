@@ -14,6 +14,8 @@ router.post('/invitations/accept', asyncHandler(workspaceController.acceptInvita
 
 router.get('/current/members', resolveWorkspaceContext, asyncHandler(workspaceController.listMembers));
 router.post('/current/invitations', resolveWorkspaceContext, requireRole('Admin'), asyncHandler(workspaceController.inviteMember));
+router.post('/current/invitations/:invitationId/resend', validateUuidParams('invitationId'), resolveWorkspaceContext, requireRole('Admin'), asyncHandler(workspaceController.resendInvitation));
+router.delete('/current/invitations/:invitationId', validateUuidParams('invitationId'), resolveWorkspaceContext, requireRole('Admin'), asyncHandler(workspaceController.revokeInvitation));
 router.patch('/current/members/:userId', validateUuidParams('userId'), resolveWorkspaceContext, requireRole('Admin'), asyncHandler(workspaceController.updateMemberRole));
 router.delete('/current/members/:userId', validateUuidParams('userId'), resolveWorkspaceContext, requireRole('Admin'), asyncHandler(workspaceController.removeMember));
 

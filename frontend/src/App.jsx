@@ -1,5 +1,5 @@
 import { LoaderCircle } from 'lucide-react';
-import { Navigate, Route, Routes } from 'react-router-dom';
+import { Navigate, Route, Routes, useLocation } from 'react-router-dom';
 import { AuthProvider, useAuth } from './context/AuthContext';
 import { WorkspaceProvider } from './context/WorkspaceContext';
 import { ToastProvider } from './components/ui/Toast';
@@ -25,6 +25,13 @@ import { NotificationsPage } from './pages/NotificationsPage';
 import { SettingsPage } from './pages/SettingsPage';
 import { SystemHealthPage } from './pages/SystemHealthPage';
 import { NotFoundPage } from './pages/NotFoundPage';
+
+function LoginRedirect() {
+  const loc = useLocation();
+  const target = `${loc.pathname}${loc.search || ''}`;
+  const to = target && target !== '/' ? `/login?redirect=${encodeURIComponent(target)}` : '/login';
+  return <Navigate to={to} replace />;
+}
 
 function AppRoutes() {
   const { user, ready } = useAuth();
@@ -78,7 +85,7 @@ function AppRoutes() {
           ) : (
             <Routes>
               <Route path="/" element={<LandingPage />} />
-              <Route path="*" element={<Navigate to="/login" replace />} />
+              <Route path="*" element={<LoginRedirect />} />
             </Routes>
           )
         }

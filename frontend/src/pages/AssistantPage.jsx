@@ -1,5 +1,5 @@
-import { useEffect, useRef, useState } from 'react';
-import { Link } from 'react-router-dom';
+import { useEffect, useMemo, useRef, useState } from 'react';
+import { Link, useSearchParams } from 'react-router-dom';
 import { ArrowRight, FileText, LoaderCircle, MessageCircle, Plus, Send, ShieldCheck, Sparkles } from 'lucide-react';
 import { api, messageOf } from '../api';
 import { useWorkspace } from '../context/WorkspaceContext';
@@ -10,7 +10,10 @@ import { ErrorState } from '../components/ui/ErrorState';
 
 export function AssistantPage() {
   const { activeWorkspaceId } = useWorkspace();
+  const [searchParams] = useSearchParams();
   const [conversations, setConversations] = useState([]);
+  const [meetings, setMeetings] = useState([]);
+  const [selectedMeetingId, setSelectedMeetingId] = useState(() => searchParams.get('meetingId') || '');
   const [conversationId, setConversationId] = useState('');
   const [messages, setMessages] = useState([]);
   const [input, setInput] = useState('');
@@ -18,10 +21,14 @@ export function AssistantPage() {
   const [error, setError] = useState('');
   const scrollRef = useRef(null);
 
-  async function loadConversations() {
+  async function loadSidebarData() {
     try {
-      const { data } = await api.get('/assistant/conversations');
-      setConversations(data.conversations || []);
+      const [convRes, mtgRes] = await Promise.all([
+        api.get('/assistant/conversations'),
+        api.get('/meetings').catch(() => ({ data: { meetings: [] } })),
+      ]);
+      setConversations(convRes.data.conversations || []);
+      setMeetings(mtgRes.data.meetings || []);
     } catch (err) {
       setError(messageOf(err));
     }
@@ -30,7 +37,8 @@ export function AssistantPage() {
   useEffect(() => {
     setConversationId('');
     setMessages([]);
-    loadConversations();
+    setSelectedMeetingId(searchParams.get('meetingId') || '');
+    loadSidebarData();
   }, [activeWorkspaceId]);
 
   useEffect(() => {
@@ -45,6 +53,11 @@ export function AssistantPage() {
     try {
       const { data } = await api.get(`/assistant/conversations/${id}`);
       setMessages((data.messages || []).map((m) => ({ ...m, sources: m.sources || [] })));
+      if (data.conversation?.meetingId) {
+        setSelectedMeetingId(data.conversation.meetingId);
+      } else {
+        setSelectedMeetingId('');
+      }
     } catch (err) {
       setError(messageOf(err));
     }
@@ -64,33 +77,50 @@ export function AssistantPage() {
     setMessages((old) => [...old, { id: `pending-${Date.now()}`, role: 'user', message: question }]);
     setBusy(true);
     try {
-      const { data } = await api.post('/assistant/chat', {
-        message: question,
-        conversationId: conversationId || undefined,
-      });
+      const { data } = await api.post(
+        '/assistant/chat',
+        {
+          message: question,
+          conversationId: conversationId || undefined,
+          meetingId: selectedMeetingId || undefined,
+        },
+        { timeout: 180000 },
+      );
       setConversationId(data.conversationId);
       setMessages((data.messages || []).map((m) => ({ ...m, sources: m.sources || [] })));
-      await loadConversations();
+      await loadSidebarData();
     } catch (err) {
       setMessages((old) => old.filter((m) => !String(m.id).startsWith('pending-')));
+      setInput(question);
       setError(messageOf(err));
     } finally {
       setBusy(false);
     }
   }
 
-  const suggestions = [
-    'What did we decide in the last meeting?',
-    'Show me pending action items',
-    'Summarize the latest meeting',
-  ];
+  const selectedMeeting = useMemo(
+    () => meetings.find((m) => m.id === selectedMeetingId) || null,
+    [meetings, selectedMeetingId],
+  );
+
+  const suggestions = selectedMeeting
+    ? [
+        `Summarize key points and decisions from ${selectedMeeting.title}`,
+        `What action items came out of ${selectedMeeting.title}?`,
+        `What risks, blockers, or open questions were discussed in ${selectedMeeting.title}?`,
+      ]
+    : [
+        'What did we decide in the last meeting?',
+        'Show me pending action items',
+        'Summarize the latest meeting',
+      ];
 
   return (
     <div className="space-y-5">
       <PageHeader
         eyebrow="MEETING INTELLIGENCE COPILOT"
         title="Ask your meetings anything."
-        description="Answers are grounded in your meeting transcripts, summaries, and saved tasks."
+        description="Answers are grounded in your workspace meeting transcripts, summaries, and saved tasks."
         action={
           <Button variant="secondary" onClick={freshConversation}>
             <Plus size={15} /> New conversation
@@ -136,13 +166,13 @@ export function AssistantPage() {
             )}
           </div>
           <div className="pt-2.5 border-t border-slate-100 flex items-center gap-1.5 text-[11px] text-emerald-700 px-1">
-            <ShieldCheck size={14} /> Scoped to authorized meetings
+            <ShieldCheck size={14} /> Scoped to authorized workspace
           </div>
         </Card>
 
         {/* Center Chat */}
         <Card className="lg:col-span-9 flex flex-col min-h-0 overflow-hidden">
-          <div className="h-14 px-5 border-b border-slate-100 flex items-center justify-between shrink-0">
+          <div className="min-h-14 px-5 py-2.5 border-b border-slate-100 flex flex-wrap items-center justify-between gap-3 shrink-0">
             <div className="flex items-center gap-2.5">
               <span className="w-8 h-8 rounded-lg bg-indigo-50 text-indigo-600 flex items-center justify-center">
                 <Sparkles size={16} />
@@ -152,9 +182,29 @@ export function AssistantPage() {
                 <span className="text-[11px] text-slate-500">Groq + ChromaDB RAG + PostgreSQL tools</span>
               </div>
             </div>
-            <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-emerald-50 border border-emerald-200 text-emerald-700 text-[11px] font-semibold">
-              <ShieldCheck size={12} /> Grounded answers
-            </span>
+
+            <div className="flex items-center gap-2.5">
+              <label className="flex items-center gap-1.5 text-[11px] text-slate-500">
+                <span className="font-medium">Focus:</span>
+                <select
+                  aria-label="Meeting focus scope"
+                  value={selectedMeetingId}
+                  onChange={(e) => setSelectedMeetingId(e.target.value)}
+                  className="h-8 max-w-[230px] rounded-lg border border-slate-200 bg-slate-50 px-2.5 text-xs text-slate-800 focus:bg-white focus:outline-none focus:border-indigo-500"
+                >
+                  <option value="">All workspace meetings ({meetings.length})</option>
+                  {meetings.map((m) => (
+                    <option key={m.id} value={m.id}>
+                      {m.title} ({dateLabel(m.meetingDate, { month: 'short', day: 'numeric' })})
+                    </option>
+                  ))}
+                </select>
+              </label>
+
+              <span className="hidden sm:inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-emerald-50 border border-emerald-200 text-emerald-700 text-[11px] font-semibold">
+                <ShieldCheck size={12} /> Grounded answers
+              </span>
+            </div>
           </div>
 
           <div ref={scrollRef} className="flex-1 overflow-y-auto p-5 space-y-4">
@@ -167,7 +217,7 @@ export function AssistantPage() {
                         <Sparkles size={13} />
                       </span>
                     )}
-                    <div className={`max-w-[82%] space-y-2`}>
+                    <div className="max-w-[82%] space-y-2">
                       <div
                         className={`rounded-2xl px-4 py-3 text-xs leading-relaxed whitespace-pre-wrap ${
                           m.role === 'user'
@@ -209,7 +259,9 @@ export function AssistantPage() {
                 </span>
                 <h2 className="text-base font-bold text-slate-900">Your meeting memory, on demand.</h2>
                 <p className="text-xs text-slate-500 mt-1.5 mb-5 leading-relaxed">
-                  Ask a question and MeetMind searches your saved transcripts, summaries, and tasks with source links.
+                  {selectedMeeting
+                    ? `Ask anything about "${selectedMeeting.title}" — decisions, speakers, transcript quotes, or action items.`
+                    : 'Ask a question or pick a meeting above to search transcripts, summaries, decisions, and tasks with source links.'}
                 </p>
                 <div className="w-full space-y-2">
                   {suggestions.map((s) => (
@@ -217,10 +269,10 @@ export function AssistantPage() {
                       key={s}
                       type="button"
                       onClick={() => send(s)}
-                      className="w-full flex items-center justify-between px-3.5 py-2.5 rounded-xl border border-slate-200 bg-white hover:border-indigo-300 hover:bg-indigo-50/40 text-xs text-slate-700 transition-colors cursor-pointer"
+                      className="w-full flex items-center justify-between px-3.5 py-2.5 rounded-xl border border-slate-200 bg-white hover:border-indigo-300 hover:bg-indigo-50/40 text-xs text-slate-700 transition-colors cursor-pointer text-left"
                     >
                       <span>{s}</span>
-                      <ArrowRight size={14} className="text-slate-400" />
+                      <ArrowRight size={14} className="text-slate-400 shrink-0 ml-2" />
                     </button>
                   ))}
                 </div>
@@ -238,7 +290,11 @@ export function AssistantPage() {
             <input
               value={input}
               onChange={(e) => setInput(e.target.value)}
-              placeholder="Ask about decisions, tasks, or discussions..."
+              placeholder={
+                selectedMeeting
+                  ? `Ask about "${selectedMeeting.title}"...`
+                  : 'Ask about meetings, decisions, speakers, or tasks...'
+              }
               maxLength={2000}
               disabled={busy}
               className="flex-1 h-10 px-3.5 rounded-xl border border-slate-200 bg-slate-50 text-xs text-slate-900 focus:bg-white focus:outline-none focus:ring-2 focus:ring-indigo-500/20 focus:border-indigo-500"

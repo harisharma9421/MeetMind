@@ -121,16 +121,75 @@ export async function removeMember(workspaceId, targetUserId) {
   return result.rows[0] || null;
 }
 
+export function extractInviteToken(rawValue) {
+  const trimmed = String(rawValue || '').trim();
+  if (!trimmed) return '';
+  try {
+    if (trimmed.includes('://') || trimmed.includes('invite=')) {
+      const parsed = new URL(trimmed.startsWith('http') ? trimmed : `http://local/${trimmed.replace(/^\/+/, '')}`);
+      const q = parsed.searchParams.get('invite');
+      if (q) return q.trim();
+    }
+  } catch {
+    // Fall back to raw trimmed token
+  }
+  return trimmed;
+}
+
+export async function isMemberByEmail(workspaceId, email) {
+  const result = await query(
+    `SELECT wm.id, wm.role
+     FROM workspace_members wm
+     JOIN users u ON u.id = wm.user_id
+     WHERE wm.workspace_id = $1 AND LOWER(u.email) = LOWER($2)
+     LIMIT 1`,
+    [workspaceId, email],
+  );
+  return result.rows[0] || null;
+}
+
 export async function createInvitation({ workspaceId, email, role, invitedBy }) {
   const rawToken = crypto.randomBytes(24).toString('hex');
   const tokenHash = crypto.createHash('sha256').update(rawToken).digest('hex');
+  return withTransaction(async (client) => {
+    await client.query(
+      `DELETE FROM workspace_invitations
+       WHERE workspace_id = $1 AND LOWER(email) = LOWER($2) AND accepted_at IS NULL`,
+      [workspaceId, email],
+    );
+    const result = await client.query(
+      `INSERT INTO workspace_invitations (workspace_id, email, role, token_hash, invited_by, expires_at)
+       VALUES ($1, $2, $3, $4, $5, NOW() + INTERVAL '7 days')
+       RETURNING id, workspace_id, email, role, expires_at, created_at`,
+      [workspaceId, email.toLowerCase(), role, tokenHash, invitedBy],
+    );
+    return { invitation: result.rows[0], token: rawToken };
+  });
+}
+
+export async function refreshInvitationToken(invitationId, workspaceId) {
+  const rawToken = crypto.randomBytes(24).toString('hex');
+  const tokenHash = crypto.createHash('sha256').update(rawToken).digest('hex');
   const result = await query(
-    `INSERT INTO workspace_invitations (workspace_id, email, role, token_hash, invited_by, expires_at)
-     VALUES ($1, $2, $3, $4, $5, NOW() + INTERVAL '7 days')
+    `UPDATE workspace_invitations
+     SET token_hash = $1,
+         expires_at = NOW() + INTERVAL '7 days'
+     WHERE id = $2 AND workspace_id = $3 AND accepted_at IS NULL
      RETURNING id, workspace_id, email, role, expires_at, created_at`,
-    [workspaceId, email.toLowerCase(), role, tokenHash, invitedBy],
+    [tokenHash, invitationId, workspaceId],
   );
+  if (!result.rows[0]) return null;
   return { invitation: result.rows[0], token: rawToken };
+}
+
+export async function deleteInvitation(invitationId, workspaceId) {
+  const result = await query(
+    `DELETE FROM workspace_invitations
+     WHERE id = $1 AND workspace_id = $2 AND accepted_at IS NULL
+     RETURNING id, email`,
+    [invitationId, workspaceId],
+  );
+  return result.rows[0] || null;
 }
 
 export async function listInvitations(workspaceId) {
@@ -144,13 +203,18 @@ export async function listInvitations(workspaceId) {
   return result.rows;
 }
 
-export async function acceptInvitation(token, user) {
-  const tokenHash = crypto.createHash('sha256').update(String(token || '')).digest('hex');
+export async function acceptInvitation(rawInput, user) {
+  const token = extractInviteToken(rawInput);
+  if (!token || token.length < 10) {
+    return { status: 'invalid' };
+  }
+  const tokenHash = crypto.createHash('sha256').update(token).digest('hex');
   return withTransaction(async (client) => {
     const invResult = await client.query(
-      `SELECT id, workspace_id, email, role, expires_at, accepted_at
-       FROM workspace_invitations
-       WHERE token_hash = $1`,
+      `SELECT wi.id, wi.workspace_id, wi.email, wi.role, wi.expires_at, wi.accepted_at, w.name AS workspace_name
+       FROM workspace_invitations wi
+       JOIN workspaces w ON w.id = wi.workspace_id
+       WHERE wi.token_hash = $1`,
       [tokenHash],
     );
     const inv = invResult.rows[0];
@@ -158,7 +222,7 @@ export async function acceptInvitation(token, user) {
       return { status: 'invalid' };
     }
     if (inv.email.toLowerCase() !== String(user.email || '').toLowerCase()) {
-      return { status: 'email_mismatch' };
+      return { status: 'email_mismatch', invitedEmail: inv.email };
     }
     await client.query(
       `INSERT INTO workspace_members (workspace_id, user_id, role)
@@ -167,7 +231,12 @@ export async function acceptInvitation(token, user) {
       [inv.workspace_id, user.id, inv.role],
     );
     await client.query(`UPDATE workspace_invitations SET accepted_at = NOW() WHERE id = $1`, [inv.id]);
-    return { status: 'accepted', workspaceId: inv.workspace_id, role: inv.role };
+    return {
+      status: 'accepted',
+      workspaceId: inv.workspace_id,
+      workspaceName: inv.workspace_name,
+      role: inv.role,
+    };
   });
 }
 

@@ -195,3 +195,45 @@ def test_summarize_long_transcript_uses_structured_map_reduce_json():
     assert out["metrics"]["totalChunks"] >= 2
 
 
+def test_assistant_chat_accepts_workspace_and_meeting_scope():
+    from unittest.mock import patch
+
+    captured = {}
+
+    def fake_answer(user_id, message, history, workspace_id=None, meeting_id=None):
+        captured["args"] = {
+            "user_id": user_id,
+            "message": message,
+            "workspace_id": workspace_id,
+            "meeting_id": meeting_id,
+        }
+        return {
+            "answer": "In Project Management (2026-12-16), the team chose an entropy-based score.",
+            "sources": [{"meetingId": meeting_id or "m1", "title": "Project Management", "meetingDate": "2026-12-16", "excerpt": "entropy score"}],
+        }
+
+    orig_key = settings.internal_api_key
+    settings.internal_api_key = "test-secret-key"
+    try:
+        with patch("app.routes.assistant.answer_question", side_effect=fake_answer):
+            resp = client.post(
+                "/ai/assistant/chat",
+                headers={"x-internal-key": "test-secret-key"},
+                json={
+                    "userId": "00000000-0000-0000-0000-000000000010",
+                    "workspaceId": "00000000-0000-0000-0000-000000000020",
+                    "meetingId": "00000000-0000-0000-0000-000000000030",
+                    "message": "What was decided?",
+                    "history": [],
+                },
+            )
+        assert resp.status_code == 200
+        body = resp.json()
+        assert "entropy-based score" in body["answer"]
+        assert captured["args"]["workspace_id"] == "00000000-0000-0000-0000-000000000020"
+        assert captured["args"]["meeting_id"] == "00000000-0000-0000-0000-000000000030"
+    finally:
+        settings.internal_api_key = orig_key
+
+
+

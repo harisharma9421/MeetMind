@@ -1,6 +1,7 @@
 import * as workspaceModel from '../models/workspaceModel.js';
 import * as userModel from '../models/userModel.js';
 import { createNotification, listAuditLogs, recordAudit } from '../models/collaborationModel.js';
+import { getSmtpStatus, sendWorkspaceInviteEmail } from '../services/emailService.js';
 import { mapRows, toCamel } from '../utils/case.js';
 import { httpError } from '../utils/httpError.js';
 import { cleanEmail, cleanText } from '../utils/validators.js';
@@ -83,6 +84,7 @@ export async function listMembers(req, res) {
   res.json({
     members: mapRows(members),
     invitations: mapRows(invitations),
+    smtp: getSmtpStatus(),
   });
 }
 
@@ -93,12 +95,29 @@ export async function inviteMember(req, res) {
     throw httpError(400, 'Role must be Admin, Member, or Viewer.');
   }
 
-  const existingUser = await userModel.findUserByEmail(email);
+  const alreadyMember = await workspaceModel.isMemberByEmail(req.workspace.id, email);
+  if (alreadyMember) {
+    throw httpError(409, `${email} is already an active member of this workspace.`);
+  }
+
+  const [existingUser, inviter] = await Promise.all([
+    userModel.findUserByEmail(email),
+    userModel.findUserById(req.user.id),
+  ]);
   const { invitation, token } = await workspaceModel.createInvitation({
     workspaceId: req.workspace.id,
     email,
     role,
     invitedBy: req.user.id,
+  });
+
+  const emailDelivery = await sendWorkspaceInviteEmail({
+    toEmail: email,
+    workspaceName: req.workspace.name,
+    inviterName: inviter?.name || req.user.name || 'Workspace Admin',
+    role,
+    inviteToken: token,
+    expiresAt: invitation.expires_at,
   });
 
   if (existingUser) {
@@ -107,7 +126,7 @@ export async function inviteMember(req, res) {
       workspaceId: req.workspace.id,
       type: 'workspace.invitation',
       title: `Invited to ${req.workspace.name}`,
-      body: `You were invited as ${role}. Use invite token to join.`,
+      body: `You were invited as ${role}. Use token ${token.slice(0, 12)}... or open the invite link to join.`,
       link: `/team?invite=${token}`,
     });
   }
@@ -118,27 +137,85 @@ export async function inviteMember(req, res) {
     action: 'member.invited',
     resourceType: 'invitation',
     resourceId: invitation.id,
-    metadata: { email, role },
+    metadata: { email, role, emailSent: emailDelivery.sent },
     ipAddress: req.ip,
   });
 
   res.status(201).json({
     invitation: toCamel(invitation),
     inviteToken: token,
+    inviteUrl: emailDelivery.acceptUrl,
+    emailDelivery,
   });
 }
 
+export async function resendInvitation(req, res) {
+  const refreshed = await workspaceModel.refreshInvitationToken(req.params.invitationId, req.workspace.id);
+  if (!refreshed) {
+    throw httpError(404, 'Pending invitation not found.');
+  }
+  const { invitation, token } = refreshed;
+  const inviter = await userModel.findUserById(req.user.id);
+  const emailDelivery = await sendWorkspaceInviteEmail({
+    toEmail: invitation.email,
+    workspaceName: req.workspace.name,
+    inviterName: inviter?.name || req.user.name || 'Workspace Admin',
+    role: invitation.role,
+    inviteToken: token,
+    expiresAt: invitation.expires_at,
+  });
+
+  const existingUser = await userModel.findUserByEmail(invitation.email);
+  if (existingUser) {
+    await createNotification({
+      userId: existingUser.id,
+      workspaceId: req.workspace.id,
+      type: 'workspace.invitation',
+      title: `Reminder: Invited to ${req.workspace.name}`,
+      body: `Your invite token was refreshed for role ${invitation.role}.`,
+      link: `/team?invite=${token}`,
+    });
+  }
+
+  res.json({
+    invitation: toCamel(invitation),
+    inviteToken: token,
+    inviteUrl: emailDelivery.acceptUrl,
+    emailDelivery,
+  });
+}
+
+export async function revokeInvitation(req, res) {
+  const deleted = await workspaceModel.deleteInvitation(req.params.invitationId, req.workspace.id);
+  if (!deleted) {
+    throw httpError(404, 'Pending invitation not found.');
+  }
+  await recordAudit({
+    workspaceId: req.workspace.id,
+    actorId: req.user.id,
+    action: 'member.invitation_revoked',
+    resourceType: 'invitation',
+    resourceId: deleted.id,
+    metadata: { email: deleted.email },
+    ipAddress: req.ip,
+  });
+  res.json({ message: 'Invitation revoked.' });
+}
+
 export async function acceptInvitation(req, res) {
-  const token = cleanText(req.body.token, { min: 10, max: 200, label: 'Invitation token' });
+  const token = cleanText(req.body.token, { min: 10, max: 500, label: 'Invitation token' });
   const profile = await userModel.findUserById(req.user.id);
   if (!profile) throw httpError(401, 'Sign in to continue.');
 
   const result = await workspaceModel.acceptInvitation(token, profile);
   if (result.status === 'invalid') {
-    throw httpError(400, 'This invitation is invalid or has expired.');
+    throw httpError(400, 'This invitation token is invalid or has expired.');
   }
   if (result.status === 'email_mismatch') {
-    throw httpError(403, 'This invitation was issued to a different email address.');
+    throw httpError(
+      403,
+      `This invitation was issued to ${result.invitedEmail}. Sign in with that exact email address to accept it.`,
+    );
   }
 
   await recordAudit({
@@ -150,7 +227,12 @@ export async function acceptInvitation(req, res) {
     metadata: { role: result.role },
     ipAddress: req.ip,
   });
-  res.json({ message: 'Joined workspace.', workspaceId: result.workspaceId, role: result.role });
+  res.json({
+    message: `Joined "${result.workspaceName}" as ${result.role}.`,
+    workspaceId: result.workspaceId,
+    workspaceName: result.workspaceName,
+    role: result.role,
+  });
 }
 
 export async function updateMemberRole(req, res) {

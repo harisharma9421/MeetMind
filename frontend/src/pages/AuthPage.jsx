@@ -1,5 +1,5 @@
 import { useState } from 'react';
-import { Link, useNavigate } from 'react-router-dom';
+import { Link, useNavigate, useSearchParams } from 'react-router-dom';
 import { ArrowRight, AudioLines, ShieldCheck, Sparkles } from 'lucide-react';
 import { api, messageOf } from '../api';
 import { useAuth } from '../context/AuthContext';
@@ -13,6 +13,9 @@ export function AuthPage({ mode = 'login' }) {
   const [error, setError] = useState('');
   const { signIn } = useAuth();
   const navigate = useNavigate();
+  const [searchParams] = useSearchParams();
+  const rawRedirect = searchParams.get('redirect') || '';
+  const safeRedirect = rawRedirect.startsWith('/') && !rawRedirect.startsWith('//') ? rawRedirect : '';
 
   async function handleSubmit(event) {
     event.preventDefault();
@@ -23,7 +26,7 @@ export function AuthPage({ mode = 'login' }) {
       const { data } = await api.post(`/auth/${isRegister ? 'register' : 'login'}`, payload);
       const firstWsId = data.workspaceId || data.workspaces?.[0]?.id || '';
       signIn(data.token, data.user, firstWsId);
-      navigate(isRegister ? '/onboarding' : '/');
+      navigate(safeRedirect || (isRegister ? '/onboarding' : '/'));
     } catch (err) {
       setError(messageOf(err));
     } finally {

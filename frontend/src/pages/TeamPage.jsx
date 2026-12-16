@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useState } from 'react';
-import { FolderPlus, Shield, Trash2, UserPlus, Users } from 'lucide-react';
+import { useSearchParams } from 'react-router-dom';
+import { Check, Copy, FolderPlus, Mail, RefreshCw, Shield, Trash2, UserPlus, Users, XCircle } from 'lucide-react';
 import { api, messageOf } from '../api';
 import { useAuth } from '../context/AuthContext';
 import { useWorkspace } from '../context/WorkspaceContext';
@@ -14,17 +15,31 @@ import { useToast } from '../components/ui/Toast';
 
 export function TeamPage() {
   const { user } = useAuth();
-  const { activeWorkspace, isAdmin, canEdit, projects, refreshWorkspaceMeta, refreshWorkspaces } = useWorkspace();
+  const { activeWorkspace, isAdmin, canEdit, projects, refreshWorkspaceMeta, refreshWorkspaces, selectWorkspace } = useWorkspace();
   const toast = useToast();
+  const [searchParams, setSearchParams] = useSearchParams();
 
   const [members, setMembers] = useState([]);
   const [invitations, setInvitations] = useState([]);
+  const [smtpStatus, setSmtpStatus] = useState(null);
   const [teams, setTeams] = useState([]);
   const [auditLogs, setAuditLogs] = useState([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
-  const [lastToken, setLastToken] = useState('');
+  const [inviteResult, setInviteResult] = useState(null);
+  const [copiedKey, setCopiedKey] = useState('');
+  const [joinToken, setJoinToken] = useState(() => searchParams.get('invite') || '');
+  const [joining, setJoining] = useState(false);
+  const [inviting, setInviting] = useState(false);
   const [tab, setTab] = useState('members');
+
+  useEffect(() => {
+    const urlToken = searchParams.get('invite');
+    if (urlToken) {
+      setJoinToken(urlToken);
+      setTab('members');
+    }
+  }, [searchParams]);
 
   const load = useCallback(async () => {
     setLoading(true);
@@ -37,6 +52,7 @@ export function TeamPage() {
       ]);
       setMembers(mRes.data.members || []);
       setInvitations(mRes.data.invitations || []);
+      setSmtpStatus(mRes.data.smtp || null);
       setTeams(tRes.data.teams || []);
       setAuditLogs(aRes.data.auditLogs || []);
     } catch (err) {
@@ -50,17 +66,69 @@ export function TeamPage() {
     load();
   }, [load]);
 
+  async function copyText(key, value) {
+    if (!value) return;
+    try {
+      await navigator.clipboard.writeText(value);
+      setCopiedKey(key);
+      setTimeout(() => setCopiedKey(''), 1800);
+    } catch {
+      toast?.error('Could not copy automatically. Copy the text manually.');
+    }
+  }
+
   async function invite(e) {
     e.preventDefault();
-    const form = new FormData(e.currentTarget);
+    const formEl = e.currentTarget;
+    const form = new FormData(formEl);
+    setInviting(true);
     try {
       const { data } = await api.post('/workspaces/current/invitations', {
         email: form.get('email'),
         role: form.get('role'),
       });
-      setLastToken(data.inviteToken || '');
-      e.currentTarget.reset();
-      toast?.success('Invitation created.');
+      setInviteResult({
+        token: data.inviteToken || '',
+        url: data.inviteUrl || '',
+        emailDelivery: data.emailDelivery || null,
+      });
+      formEl.reset();
+      if (data.emailDelivery?.sent) {
+        toast?.success(`Invite email sent to ${data.emailDelivery.recipient}.`);
+      } else {
+        toast?.success('Invitation created. Check email delivery notice or share token.');
+      }
+      load();
+    } catch (err) {
+      toast?.error(messageOf(err));
+    } finally {
+      setInviting(false);
+    }
+  }
+
+  async function resendInvite(invitationId) {
+    try {
+      const { data } = await api.post(`/workspaces/current/invitations/${invitationId}/resend`);
+      setInviteResult({
+        token: data.inviteToken || '',
+        url: data.inviteUrl || '',
+        emailDelivery: data.emailDelivery || null,
+      });
+      if (data.emailDelivery?.sent) {
+        toast?.success(`Invite email resent to ${data.emailDelivery.recipient}.`);
+      } else {
+        toast?.success('Invite token refreshed.');
+      }
+      load();
+    } catch (err) {
+      toast?.error(messageOf(err));
+    }
+  }
+
+  async function revokeInvite(invitationId) {
+    try {
+      await api.delete(`/workspaces/current/invitations/${invitationId}`);
+      toast?.success('Invitation revoked.');
       load();
     } catch (err) {
       toast?.error(messageOf(err));
@@ -69,15 +137,25 @@ export function TeamPage() {
 
   async function acceptInvite(e) {
     e.preventDefault();
-    const token = new FormData(e.currentTarget).get('token');
+    if (!joinToken.trim() || joining) return;
+    setJoining(true);
     try {
-      await api.post('/workspaces/invitations/accept', { token });
-      e.currentTarget.reset();
-      toast?.success('Joined workspace.');
+      const { data } = await api.post('/workspaces/invitations/accept', { token: joinToken.trim() });
+      setJoinToken('');
+      if (searchParams.get('invite')) {
+        const next = new URLSearchParams(searchParams);
+        next.delete('invite');
+        setSearchParams(next, { replace: true });
+      }
+      toast?.success(data.message || 'Joined workspace.');
       await refreshWorkspaces();
-      load();
+      if (data.workspaceId) {
+        selectWorkspace(data.workspaceId);
+      }
     } catch (err) {
       toast?.error(messageOf(err));
+    } finally {
+      setJoining(false);
     }
   }
 
@@ -218,9 +296,25 @@ export function TeamPage() {
           <div className="lg:col-span-4 space-y-5">
             {isAdmin && (
               <Card className="p-5 space-y-3">
-                <h3 className="text-sm font-bold text-slate-900 flex items-center gap-2">
-                  <UserPlus size={16} className="text-indigo-600" /> Invite member
-                </h3>
+                <div className="flex items-center justify-between gap-2">
+                  <h3 className="text-sm font-bold text-slate-900 flex items-center gap-2">
+                    <UserPlus size={16} className="text-indigo-600" /> Invite collaborator
+                  </h3>
+                  {smtpStatus && (
+                    <span
+                      className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-semibold ${
+                        smtpStatus.configured
+                          ? 'bg-emerald-50 text-emerald-700 border border-emerald-200'
+                          : 'bg-amber-50 text-amber-700 border border-amber-200'
+                      }`}
+                      title={smtpStatus.configured ? `SMTP ready via ${smtpStatus.host}` : 'Configure SMTP_HOST, SMTP_USER, SMTP_PASS in backend/.env'}
+                    >
+                      <Mail size={10} />
+                      {smtpStatus.configured ? 'SMTP ready' : 'SMTP off'}
+                    </span>
+                  )}
+                </div>
+
                 <form onSubmit={invite} className="space-y-3">
                   <FormField label="Email">
                     <input name="email" type="email" required placeholder="teammate@company.com" className={inputClassName} />
@@ -232,21 +326,81 @@ export function TeamPage() {
                       <option value="Viewer">Viewer (read-only)</option>
                     </select>
                   </FormField>
-                  <Button type="submit" size="sm" className="w-full">Send invite</Button>
+                  <Button type="submit" size="sm" loading={inviting} className="w-full">
+                    <Mail size={14} /> Send invite email
+                  </Button>
                 </form>
-                {lastToken && (
-                  <div className="rounded-lg bg-indigo-50 border border-indigo-200 p-3 text-[11px] text-indigo-900 break-all">
-                    <strong className="block mb-1">Share invite token:</strong>
-                    <code>{lastToken}</code>
+
+                {inviteResult && (
+                  <div className="rounded-lg border p-3 text-[11px] space-y-2 bg-slate-50 border-slate-200 text-slate-800">
+                    {inviteResult.emailDelivery?.sent ? (
+                      <p className="text-emerald-700 font-semibold">
+                        Email sent to {inviteResult.emailDelivery.recipient} with the invite token and link.
+                      </p>
+                    ) : (
+                      <p className="text-amber-700 font-medium leading-relaxed">
+                        {inviteResult.emailDelivery?.reason || 'SMTP email was not delivered.'}
+                      </p>
+                    )}
+
+                    {inviteResult.token && (
+                      <div className="rounded bg-white border border-slate-200 p-2">
+                        <div className="flex items-center justify-between gap-2 mb-1">
+                          <span className="font-semibold text-slate-600">Invite token</span>
+                          <button
+                            type="button"
+                            onClick={() => copyText('token', inviteResult.token)}
+                            className="inline-flex items-center gap-1 text-[10px] font-semibold text-indigo-600 hover:text-indigo-700 cursor-pointer"
+                          >
+                            {copiedKey === 'token' ? <Check size={11} /> : <Copy size={11} />}
+                            {copiedKey === 'token' ? 'Copied' : 'Copy token'}
+                          </button>
+                        </div>
+                        <code className="block break-all text-[11px] text-slate-900">{inviteResult.token}</code>
+                      </div>
+                    )}
+
+                    {inviteResult.url && (
+                      <div className="flex items-center justify-between gap-2 pt-0.5">
+                        <span className="text-[10px] text-slate-500 truncate">{inviteResult.url}</span>
+                        <button
+                          type="button"
+                          onClick={() => copyText('url', inviteResult.url)}
+                          className="shrink-0 inline-flex items-center gap-1 text-[10px] font-semibold text-indigo-600 hover:text-indigo-700 cursor-pointer"
+                        >
+                          {copiedKey === 'url' ? <Check size={11} /> : <Copy size={11} />}
+                          {copiedKey === 'url' ? 'Copied' : 'Copy link'}
+                        </button>
+                      </div>
+                    )}
                   </div>
                 )}
+
                 {invitations.length > 0 && (
-                  <div className="pt-2 border-t border-slate-100 space-y-1.5">
+                  <div className="pt-2 border-t border-slate-100 space-y-2">
                     <span className="text-[11px] font-semibold text-slate-500">Pending invites ({invitations.length})</span>
                     {invitations.map((inv) => (
-                      <div key={inv.id} className="flex items-center justify-between text-xs text-slate-600">
-                        <span className="truncate">{inv.email}</span>
+                      <div key={inv.id} className="flex items-center justify-between gap-2 text-xs text-slate-600">
+                        <span className="truncate flex-1">{inv.email}</span>
                         <RoleBadge role={inv.role} />
+                        <button
+                          type="button"
+                          onClick={() => resendInvite(inv.id)}
+                          title="Refresh token & resend email"
+                          aria-label={`Resend invite to ${inv.email}`}
+                          className="p-1 rounded text-slate-400 hover:text-indigo-600 hover:bg-indigo-50 cursor-pointer"
+                        >
+                          <RefreshCw size={12} />
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => revokeInvite(inv.id)}
+                          title="Revoke invitation"
+                          aria-label={`Revoke invite for ${inv.email}`}
+                          className="p-1 rounded text-slate-400 hover:text-rose-600 hover:bg-rose-50 cursor-pointer"
+                        >
+                          <XCircle size={12} />
+                        </button>
                       </div>
                     ))}
                   </div>
@@ -258,9 +412,21 @@ export function TeamPage() {
               <h3 className="text-sm font-bold text-slate-900 flex items-center gap-2">
                 <Shield size={16} className="text-emerald-600" /> Join with invite token
               </h3>
+              <p className="text-[11px] text-slate-500 leading-relaxed">
+                Signed in as <strong className="text-slate-700">{user?.email}</strong>. Paste the token or invite link from your email to join.
+              </p>
               <form onSubmit={acceptInvite} className="space-y-2.5">
-                <input name="token" required placeholder="Paste invite token" className={inputClassName} />
-                <Button type="submit" variant="secondary" size="sm" className="w-full">Join workspace</Button>
+                <input
+                  name="token"
+                  value={joinToken}
+                  onChange={(e) => setJoinToken(e.target.value)}
+                  required
+                  placeholder="Paste invite token or invite URL"
+                  className={inputClassName}
+                />
+                <Button type="submit" variant="secondary" size="sm" loading={joining} className="w-full">
+                  Join workspace
+                </Button>
               </form>
             </Card>
           </div>
