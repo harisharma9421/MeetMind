@@ -18,12 +18,14 @@ import { Button } from '../components/ui/Button';
 import { ErrorState } from '../components/ui/ErrorState';
 import { FormField, inputClassName } from '../components/ui/FormField';
 import { HoverGrid } from '../components/ui/HoverGrid';
+import { PasswordStrength } from '../components/ui/PasswordStrength';
 
 export function AuthPage({ mode = 'login' }) {
   const [searchParams] = useSearchParams();
   const initialToken = searchParams.get('token') || searchParams.get('reset') || '';
   const [view, setView] = useState(() => (initialToken || mode === 'reset' ? 'reset' : mode));
   const [showPassword, setShowPassword] = useState(false);
+  const [passwordDraft, setPasswordDraft] = useState('');
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
   const [notice, setNotice] = useState('');
@@ -43,11 +45,13 @@ export function AuthPage({ mode = 'login' }) {
     } else {
       setView(mode);
     }
+    setPasswordDraft('');
     setError('');
   }, [mode, searchParams]);
 
   function switchView(next) {
     setView(next);
+    setPasswordDraft('');
     setError('');
     setNotice('');
   }
@@ -314,6 +318,8 @@ export function AuthPage({ mode = 'login' }) {
                     <input
                       name="password"
                       type={showPassword ? 'text' : 'password'}
+                      value={passwordDraft}
+                      onChange={(e) => setPasswordDraft(e.target.value)}
                       autoComplete={view === 'register' ? 'new-password' : 'current-password'}
                       placeholder="At least 8 characters"
                       required
@@ -329,6 +335,7 @@ export function AuthPage({ mode = 'login' }) {
                       {showPassword ? <EyeOff size={15} /> : <Eye size={15} />}
                     </button>
                   </div>
+                  {view === 'register' && <PasswordStrength password={passwordDraft} />}
                 </div>
 
                 <Button type="submit" size="lg" loading={busy} className="w-full bg-blue-600 hover:bg-blue-700">
@@ -384,6 +391,8 @@ export function AuthPage({ mode = 'login' }) {
                     <input
                       name="password"
                       type={showPassword ? 'text' : 'password'}
+                      value={passwordDraft}
+                      onChange={(e) => setPasswordDraft(e.target.value)}
                       autoComplete="new-password"
                       placeholder="At least 8 characters"
                       required
@@ -399,6 +408,7 @@ export function AuthPage({ mode = 'login' }) {
                       {showPassword ? <EyeOff size={15} /> : <Eye size={15} />}
                     </button>
                   </div>
+                  <PasswordStrength password={passwordDraft} />
                 </FormField>
 
                 <FormField label="Confirm new password">
