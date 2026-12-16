@@ -4,7 +4,7 @@ import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { ALLOWED_MEDIA_EXTENSIONS, sourceTypeFor, validateUploadedMediaContent } from '../middleware/upload.js';
-import { subscribeJobEvents, publishJobEvent } from '../services/jobEvents.js';
+import { subscribeJobEvents, publishJobEvent, getLatestJobTelemetry } from '../services/jobEvents.js';
 import { getWorkerHealth, startWorkers } from '../workers/processingWorker.js';
 
 test('upload middleware accepts all 8 PyAV/SciPy media formats', () => {
@@ -37,16 +37,29 @@ test('validateUploadedMediaContent rejects empty and disguised plain-text upload
   }
 });
 
-test('jobEvents delivers real-time SSE events to subscribers and cleans up', () => {
+test('jobEvents delivers real-time SSE events and caches latest telemetry', () => {
   const received = [];
   const unsubscribe = subscribeJobEvents((evt) => received.push(evt));
-  publishJobEvent({ jobId: 'job-1', status: 'processing', progress: 45 });
+  publishJobEvent({
+    jobId: 'job-1',
+    status: 'processing',
+    stage: 'transcribing_audio',
+    progress: 45,
+    model: 'base',
+    computeType: 'int8',
+    processedSeconds: 120,
+    totalSeconds: 300,
+    etaSeconds: 40,
+  });
   unsubscribe();
   publishJobEvent({ jobId: 'job-1', status: 'completed', progress: 100 });
 
   assert.equal(received.length, 1);
   assert.equal(received[0].jobId, 'job-1');
   assert.equal(received[0].progress, 45);
+  assert.equal(received[0].model, 'base');
+  assert.equal(received[0].computeType, 'int8');
+  assert.equal(getLatestJobTelemetry('job-1')?.status, 'completed');
 });
 
 test('local PostgreSQL async worker starts cleanly without Redis or BullMQ', async () => {

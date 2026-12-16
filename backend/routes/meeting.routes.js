@@ -23,6 +23,7 @@ router.get('/:id/report', validateUuidParams('id'), asyncHandler(meetingControll
 router.get('/:id/media', validateUuidParams('id'), asyncHandler(meetingController.streamMedia));
 router.post('/:id/upload', validateUuidParams('id'), requireRole('Member'), asyncHandler(meetingController.authorizeUpload), upload.single('file'), asyncHandler(meetingController.uploadMedia));
 router.post('/:id/transcribe', validateUuidParams('id'), requireRole('Member'), asyncHandler(meetingController.transcribe));
+router.post('/:id/diarize', validateUuidParams('id'), requireRole('Member'), asyncHandler(meetingController.diarizeMeeting));
 router.post('/:id/summarize', validateUuidParams('id'), requireRole('Member'), asyncHandler(meetingController.summarize));
 router.put('/:id/transcript', validateUuidParams('id'), requireRole('Member'), asyncHandler(meetingController.saveTranscript));
 router.put('/:id/summary', validateUuidParams('id'), requireRole('Member'), asyncHandler(meetingController.updateSummary));

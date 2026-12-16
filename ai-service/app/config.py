@@ -1,4 +1,5 @@
 import os
+import tempfile
 from pathlib import Path
 from urllib.parse import parse_qsl, urlencode, urlparse, urlunparse
 
@@ -17,6 +18,13 @@ def _clean_pg_dsn(raw_url: str) -> str:
     return urlunparse(parsed._replace(query=urlencode(params)))
 
 
+def _bool_env(name: str, default: bool) -> bool:
+    raw = os.getenv(name)
+    if raw is None:
+        return default
+    return raw.strip().lower() in {"1", "true", "yes", "on"}
+
+
 class Settings:
     groq_api_key = os.getenv("GROQ_API_KEY", "").strip()
     groq_model = os.getenv("GROQ_MODEL", "openai/gpt-oss-120b").strip()
@@ -26,17 +34,31 @@ class Settings:
     ).strip()
     database_url = _clean_pg_dsn(os.getenv("DATABASE_URL", ""))
     internal_api_key = os.getenv("INTERNAL_API_KEY", "").strip()
-    whisper_model = os.getenv("WHISPER_MODEL", "openai/whisper-base").strip()
-    whisper_device = os.getenv("WHISPER_DEVICE", "auto").strip()
-    whisper_chunk_length_s = int(os.getenv("WHISPER_CHUNK_LENGTH_S", "30"))
-    whisper_stride_length_s = int(os.getenv("WHISPER_STRIDE_LENGTH_S", "5"))
+
+    # Transcription Engine & Quality Configuration
+    transcription_engine = os.getenv("TRANSCRIPTION_ENGINE", "faster_whisper").strip().lower()
+    whisper_model = os.getenv("WHISPER_MODEL", "base").strip()
+    whisper_device = os.getenv("WHISPER_DEVICE", "auto").strip().lower()
+    whisper_compute_type = os.getenv("WHISPER_COMPUTE_TYPE", "auto").strip().lower()
+    whisper_cpu_threads = int(os.getenv("WHISPER_CPU_THREADS", "4"))
+    whisper_num_workers = int(os.getenv("WHISPER_NUM_WORKERS", "1"))
+    whisper_beam_size = int(os.getenv("WHISPER_BEAM_SIZE", "1"))
+    whisper_vad_enabled = _bool_env("WHISPER_VAD_ENABLED", True)
+    whisper_vad_threshold = float(os.getenv("WHISPER_VAD_THRESHOLD", "0.5"))
+    whisper_vad_min_speech_ms = int(os.getenv("WHISPER_VAD_MIN_SPEECH_MS", "250"))
+    whisper_vad_min_silence_ms = int(os.getenv("WHISPER_VAD_MIN_SILENCE_MS", "500"))
+    whisper_vad_speech_pad_ms = int(os.getenv("WHISPER_VAD_SPEECH_PAD_MS", "400"))
+    whisper_word_timestamps = _bool_env("WHISPER_WORD_TIMESTAMPS", False)
+    whisper_preload_model = _bool_env("WHISPER_PRELOAD_MODEL", False)
+    model_cache_dir = os.getenv("MODEL_CACHE_DIR", "").strip() or None
+
     max_upload_mb = int(os.getenv("MAX_UPLOAD_MB", "100"))
     max_audio_duration_seconds = int(os.getenv("MAX_AUDIO_DURATION_SECONDS", "7200"))
     hf_token = os.getenv("HF_TOKEN", "").strip()
-    diarization_enabled = os.getenv("DIARIZATION_ENABLED", "true").strip().lower() in {"1", "true", "yes"}
+    diarization_enabled = _bool_env("DIARIZATION_ENABLED", True)
     diarization_model = os.getenv("DIARIZATION_MODEL", "pyannote/speaker-diarization-3.1").strip()
     chroma_dir = os.getenv("CHROMA_DIR", str(ROOT / "chroma_data"))
-    temp_dir = os.getenv("TEMP_DIR", str(ROOT / "temp"))
+    temp_dir = os.getenv("TEMP_DIR", str(Path(tempfile.gettempdir()) / "meetmind_ai_temp"))
 
 
 settings = Settings()

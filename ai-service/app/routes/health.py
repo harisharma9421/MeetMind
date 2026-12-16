@@ -1,3 +1,4 @@
+import importlib.util
 from fastapi import APIRouter
 
 from app.config import settings
@@ -10,8 +11,7 @@ router = APIRouter()
 
 def _available(module_name: str) -> bool:
     try:
-        __import__(module_name)
-        return True
+        return importlib.util.find_spec(module_name) is not None
     except Exception:
         return False
 
@@ -36,6 +36,8 @@ def health():
             "av": decoder["pyav"],
             "numpy": decoder["numpy"],
             "scipy": decoder["scipy"],
+            "fasterWhisper": whisper.get("fasterWhisperAvailable", False),
+            "ctranslate2": whisper.get("hardware", {}).get("ctranslate2Installed", False),
             "transformers": _available("transformers"),
             "torch": _available("torch"),
             "langchain": _available("langchain_core"),

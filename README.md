@@ -6,7 +6,7 @@ MeetMind is a workspace-scoped AI meeting intelligence platform for private reco
 
 - **`frontend/`**: React 19, Vite 6, Tailwind CSS, React Router v7, Recharts, Lucide icons, MediaRecorder capture, audio-synced transcript workspace, fetch-based SSE job progress, AI evaluation/training history, and dataset catalog UI.
 - **`backend/`**: Node.js + Express REST API, PostgreSQL (`pg` + sequential migrations), lightweight **PostgreSQL-backed local async runner** + SSE event streaming, `file-type` magic-byte upload validation, SRT/WebVTT/TXT/JSON/PDF/CSV exports, Helmet + rate limiting, and Workspace RBAC (`Owner`, `Admin`, `Member`, `Viewer`). No Redis, BullMQ, or Docker required.
-- **`ai-service/`**: Python + FastAPI service featuring centralized **PyAV + SciPy + NumPy** decoding (zero external FFmpeg executable), array-based Hugging Face **Whisper** ASR, optional **Pyannote.audio 3.1 / CPU MFCC** speaker diarization, **Groq + LangChain** structured analysis, and configurable Hugging Face sentence-transformer embeddings with **ChromaDB**.
+- **`ai-service/`**: Python + FastAPI service featuring centralized **PyAV + SciPy + NumPy** decoding (zero external FFmpeg executable), **Faster-Whisper (CTranslate2 INT8 + Silero VAD)** primary ASR with optional Hugging Face **Transformers** fallback, singleton **`ModelManager`** lifecycle cache, optional **Pyannote.audio 3.1 / CPU MFCC** speaker diarization, **Groq + LangChain** structured analysis, and configurable Hugging Face sentence-transformer embeddings with **ChromaDB**.
 - **`datasets/`**: Reproducible Hugging Face subset downloader (`Audio(decode=False)` -> PyAV/SciPy WAV), validation, transcript/audio preprocessing, group-isolated splits, and JSON/CSV statistics.
 - **`evaluation/` & `training/`**: Benchmark suites (`WER`/`CER`, `DER`/`JER`, `ROUGE`/`semantic_similarity`, Action Extraction `P`/`R`/`F1`, RAG `Recall@K`/`MRR`) persisted in PostgreSQL, plus CPU-compatible training & experiment logs.
 
@@ -63,7 +63,7 @@ npm run dev              # http://localhost:5173
 ## Automated Tests & Verification
 
 ```powershell
-.\ai-service\.venv\Scripts\python.exe -m pytest -v ai-service\tests datasets\tests evaluation\tests
+.\ai-service\.venv\Scripts\python.exe -m pytest -v ai-service\tests datasets\tests evaluation\tests training\tests
 cd backend; npm test
 cd frontend; npm run build
 ```

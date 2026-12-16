@@ -7,7 +7,7 @@
   "main": "server.js",
   "scripts": {
     "start": "node server.js",
-    "dev": "node --watch server.js",
+    "dev": "node --watch-path=config --watch-path=controllers --watch-path=middleware --watch-path=migrations --watch-path=models --watch-path=queues --watch-path=routes --watch-path=services --watch-path=utils --watch-path=workers --watch-path=server.js server.js",
     "db:init": "node scripts/init-db.js",
     "db:migrate": "node scripts/migrate.js",
     "seed": "node scripts/seed.js",

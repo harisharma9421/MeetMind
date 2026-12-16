@@ -4,7 +4,12 @@ import * as jobModel from '../models/jobModel.js';
 import * as meetingModel from '../models/meetingModel.js';
 import * as collaborationModel from '../models/collaborationModel.js';
 import { publishJobEvent } from '../services/jobEvents.js';
-import { registerJobRunner } from '../queues/processingQueue.js';
+import {
+  clearJobAbortController,
+  enqueueBackgroundJob,
+  registerJobAbortController,
+  registerJobRunner,
+} from '../queues/processingQueue.js';
 import { asStringList } from '../utils/validators.js';
 
 const NOT_SPECIFIED = 'Not specified';
@@ -16,7 +21,10 @@ async function isCancelled(jobId) {
   return !row || row.status === 'cancelled';
 }
 
-async function reportStage(job, { status = 'processing', stage, progress, message, attempts }) {
+async function reportStage(
+  job,
+  { status = 'processing', stage, progress, message, attempts, telemetry = {} },
+) {
   const updated = await jobModel.updateJobProgress(job.id, {
     status,
     progressPct: progress,
@@ -34,6 +42,7 @@ async function reportStage(job, { status = 'processing', stage, progress, messag
     stage,
     progress,
     message: message || stage,
+    ...telemetry,
   });
   return updated;
 }
@@ -80,6 +89,7 @@ export async function executeJobRecord(job, attemptsMade = 0) {
 
   const payload = job.payload || {};
   const meetingId = job.meeting_id;
+  let preserveMeetingOnError = ['diarization', 'indexing'].includes(job.job_type);
 
   try {
     if (job.job_type === 'transcription') {
@@ -88,18 +98,90 @@ export async function executeJobRecord(job, attemptsMade = 0) {
         throw new Error('Meeting recording not found for transcription.');
       }
 
+      const opts = payload.options || {};
       await reportStage(job, {
-        stage: 'decoding_and_transcription',
-        progress: 20,
-        message: 'Decoding audio with PyAV/SciPy and running Whisper',
+        stage: 'validating_recording',
+        progress: 2,
+        message: 'Validating recording and preparing speech engine',
         attempts: attemptsMade,
+        telemetry: { indeterminate: true, qualityMode: opts.qualityMode || 'balanced' },
       });
 
       const filePath = resolveStoredFile(meeting.audio_url);
-      const result = await aiClient.transcribeFile(filePath, meeting.original_filename, payload.options || {});
+      const abortController = new AbortController();
+      registerJobAbortController(job.id, abortController);
 
-      if (await isCancelled(job.id)) {
+      let lastDbSyncAt = 0;
+      let lastStage = '';
+      let lastPct = 2;
+
+      let result;
+      try {
+        result = await aiClient.transcribeFileStream(
+          filePath,
+          meeting.original_filename,
+          opts,
+          {
+            abortSignal: abortController.signal,
+            onProgress: async (evt) => {
+              const stage = evt.stage || 'transcribing_audio';
+              const progress = Number.isFinite(evt.progress) ? Math.min(94, Math.max(2, Math.round(evt.progress))) : lastPct;
+              lastPct = progress;
+
+              const telemetry = {
+                engine: evt.engine,
+                model: evt.model,
+                device: evt.device,
+                computeType: evt.computeType,
+                audioDurationSeconds: evt.audioDurationSeconds ?? evt.totalSeconds,
+                processedSeconds: evt.processedSeconds,
+                totalSeconds: evt.totalSeconds,
+                elapsedSeconds: evt.elapsedSeconds,
+                etaSeconds: evt.etaSeconds,
+                indeterminate: Boolean(evt.indeterminate),
+                segmentCount: evt.segmentCount,
+              };
+
+              publishJobEvent({
+                jobId: job.id,
+                meetingId,
+                workspaceId: job.workspace_id,
+                jobType: job.job_type,
+                status: 'processing',
+                stage,
+                progress,
+                message: evt.message || stage,
+                segment: evt.segment,
+                ...telemetry,
+              });
+
+              const now = Date.now();
+              if (stage !== lastStage || now - lastDbSyncAt >= 1500) {
+                lastStage = stage;
+                lastDbSyncAt = now;
+                await jobModel.updateJobProgress(job.id, {
+                  status: 'processing',
+                  progressPct: progress,
+                  stageLabel: evt.message || stage,
+                  attempts: attemptsMade,
+                  started: true,
+                });
+              }
+            },
+          },
+        );
+      } finally {
+        clearJobAbortController(job.id);
+      }
+
+      if (result?.cancelled || await isCancelled(job.id)) {
         await meetingModel.finishProcessing(meetingId, 'failed', 'Transcription cancelled by user.', null);
+        await reportStage(job, {
+          status: 'cancelled',
+          stage: 'cancelled',
+          progress: lastPct,
+          message: 'Transcription cancelled',
+        });
         return { cancelled: true };
       }
 
@@ -109,11 +191,20 @@ export async function executeJobRecord(job, attemptsMade = 0) {
       }
 
       await reportStage(job, {
-        stage: 'persisting_segments',
-        progress: 75,
-        message: result.diarization?.available
-          ? `Saving timestamped segments (${result.diarization.speakerCount} speakers)`
-          : 'Saving timestamped transcript segments',
+        stage: 'saving_transcript',
+        progress: 95,
+        message: 'Saving timestamped transcript segments',
+        telemetry: {
+          engine: result.engine,
+          model: result.model,
+          device: result.device,
+          computeType: result.computeType,
+          audioDurationSeconds: result.durationSeconds,
+          processedSeconds: result.durationSeconds,
+          totalSeconds: result.durationSeconds,
+          elapsedSeconds: result.performance?.inferenceSeconds ?? null,
+          indeterminate: false,
+        },
       });
 
       await meetingModel.saveTranscript(meetingId, text, false);
@@ -125,26 +216,72 @@ export async function executeJobRecord(job, attemptsMade = 0) {
         });
       }
 
-      await reportStage(job, {
-        stage: 'indexing',
-        progress: 90,
-        message: 'Indexing transcript embeddings in ChromaDB',
-      });
+      // Transcript is now persisted and immediately usable, even before diarization/indexing finishes.
+      await meetingModel.finishProcessing(meetingId, 'transcribed', null, null);
+      preserveMeetingOnError = true;
 
-      let indexError = null;
-      try {
-        await aiClient.indexMeeting(meetingId, meeting.user_id);
-      } catch (err) {
-        indexError = err.message || 'Semantic indexing failed.';
-      }
-      await meetingModel.finishProcessing(meetingId, 'transcribed', null, indexError);
+      publishJobEvent({
+        jobId: job.id,
+        meetingId,
+        workspaceId: job.workspace_id,
+        jobType: job.job_type,
+        status: 'processing',
+        stage: 'transcript_ready',
+        progress: 98,
+        message: 'Transcript ready',
+        engine: result.engine,
+        model: result.model,
+        device: result.device,
+        computeType: result.computeType,
+        audioDurationSeconds: result.durationSeconds,
+      });
 
       await reportStage(job, {
         status: 'completed',
         stage: 'completed',
         progress: 100,
         message: 'Transcription completed',
+        telemetry: {
+          engine: result.engine,
+          model: result.model,
+          device: result.device,
+          computeType: result.computeType,
+          audioDurationSeconds: result.durationSeconds,
+          processedSeconds: result.durationSeconds,
+          totalSeconds: result.durationSeconds,
+          elapsedSeconds: result.performance?.inferenceSeconds ?? null,
+          indeterminate: false,
+        },
       });
+
+      const shouldDiarize = opts.diarize !== false;
+      if (shouldDiarize) {
+        await enqueueBackgroundJob({
+          workspaceId: job.workspace_id,
+          meetingId,
+          requestedBy: job.requested_by,
+          jobType: 'diarization',
+          idempotencyKey: `diarization:${meetingId}:${job.id}`,
+          payload: {
+            options: {
+              expectedSpeakers: opts.expectedSpeakers,
+            },
+          },
+        }).catch((err) => {
+          console.warn('Auto-enqueue diarization warning:', err.message);
+        });
+      } else {
+        await enqueueBackgroundJob({
+          workspaceId: job.workspace_id,
+          meetingId,
+          requestedBy: job.requested_by,
+          jobType: 'indexing',
+          idempotencyKey: `indexing:${meetingId}:${job.id}`,
+          payload: {},
+        }).catch((err) => {
+          console.warn('Auto-enqueue indexing warning:', err.message);
+        });
+      }
 
       if (job.requested_by) {
         await collaborationModel.createNotification({
@@ -152,11 +289,78 @@ export async function executeJobRecord(job, attemptsMade = 0) {
           workspaceId: job.workspace_id,
           type: 'job.transcription_completed',
           title: `Transcription ready: ${meeting.title}`,
-          body: 'Review transcript segments and speaker labels before summarizing.',
+          body: shouldDiarize
+            ? 'Transcript is ready to read while speaker identification finishes.'
+            : 'Review transcript segments before generating meeting intelligence.',
           link: `/meeting/${meetingId}`,
         });
       }
       return { ok: true };
+    }
+
+    if (job.job_type === 'diarization') {
+      preserveMeetingOnError = true;
+      const meeting = await meetingModel.findAccessible(meetingId, job.workspace_id, job.requested_by);
+      if (!meeting || !meeting.audio_url) {
+        throw new Error('Meeting recording not found for speaker diarization.');
+      }
+
+      await reportStage(job, {
+        stage: 'identifying_speakers',
+        progress: 25,
+        message: 'Identifying speakers in audio waveform',
+        attempts: attemptsMade,
+        telemetry: { indeterminate: true },
+      });
+
+      const filePath = resolveStoredFile(meeting.audio_url);
+      const diarization = await aiClient.diarizeFile(filePath, meeting.original_filename, {
+        expectedSpeakers: payload.options?.expectedSpeakers,
+      });
+
+      if (await isCancelled(job.id)) {
+        return { cancelled: true };
+      }
+
+      if (!diarization.available || !Array.isArray(diarization.turns) || diarization.turns.length === 0) {
+        await reportStage(job, {
+          status: 'completed',
+          stage: 'completed',
+          progress: 100,
+          message: diarization.reason || 'Speaker diarization unavailable; transcript preserved.',
+          telemetry: { indeterminate: false, speakerCount: 0 },
+        });
+        return { ok: true, available: false };
+      }
+
+      await reportStage(job, {
+        stage: 'aligning_speakers',
+        progress: 80,
+        message: `Aligning ${diarization.speakerCount} speakers with transcript segments`,
+        telemetry: { indeterminate: false, speakerCount: diarization.speakerCount },
+      });
+
+      await meetingModel.applySpeakerTurns(meetingId, diarization.turns);
+
+      await reportStage(job, {
+        status: 'completed',
+        stage: 'completed',
+        progress: 100,
+        message: `Identified ${diarization.speakerCount} speaker${diarization.speakerCount === 1 ? '' : 's'}`,
+        telemetry: { indeterminate: false, speakerCount: diarization.speakerCount },
+      });
+
+      await enqueueBackgroundJob({
+        workspaceId: job.workspace_id,
+        meetingId,
+        requestedBy: job.requested_by,
+        jobType: 'indexing',
+        idempotencyKey: `indexing:${meetingId}:${job.id}`,
+        payload: {},
+      }).catch((err) => {
+        console.warn('Post-diarization indexing warning:', err.message);
+      });
+      return { ok: true, speakerCount: diarization.speakerCount };
     }
 
     if (job.job_type === 'summarization') {
@@ -224,7 +428,9 @@ export async function executeJobRecord(job, attemptsMade = 0) {
       errorMessage: errMsg,
       completed: true,
     });
-    if (meetingId) {
+    if (meetingId && job.job_type === 'indexing') {
+      await meetingModel.setIndexError(meetingId, errMsg).catch(() => {});
+    } else if (meetingId && !preserveMeetingOnError) {
       await meetingModel.finishProcessing(meetingId, 'failed', errMsg, null);
     }
     publishJobEvent({

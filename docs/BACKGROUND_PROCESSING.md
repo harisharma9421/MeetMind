@@ -2,14 +2,19 @@
 
 ## PostgreSQL-Backed Local Runner
 
-For streamlined local development and demonstration, MeetMind runs background jobs (`transcription`, `summarization`, `indexing`) directly inside Express using a lightweight PostgreSQL-backed runner — **requiring no Redis, BullMQ, Docker, or external message brokers**.
+MeetMind runs background jobs (`transcription`, `diarization`, `indexing`, `summarization`) directly inside Node.js/Express using PostgreSQL (`processing_jobs`) — **requiring no Redis, BullMQ, Celery, Docker, or external message brokers**.
 
-- **Authoritative State**: PostgreSQL (`processing_jobs` table) records job ID, meeting/workspace ownership, `job_type`, `status` (`queued`, `processing`, `completed`, `failed`, `cancelled`), `stage_label`, `progress_pct`, `attempts`, `error_message`, and timestamps.
-- **Bounded Local Concurrency**: `backend/queues/processingQueue.js` drains queued work respecting `JOB_CONCURRENCY` (default `2`) and deduplicates concurrent jobs using PostgreSQL `idempotency_key`.
-- **Automatic Retries & Startup Recovery**: Transient job failures retry with exponential backoff up to `JOB_MAX_ATTEMPTS` (default `3`); interrupted jobs are marked safely on startup (`recoverStalledJobs`).
-- **Cooperative Cancellation**: `POST /api/jobs/:jobId/cancel` cancels queued jobs immediately and signals active jobs safely without corrupting partial records.
+- **Authoritative State**: PostgreSQL (`processing_jobs`) persists job UUID, meeting/workspace IDs, `job_type`, `status` (`queued`, `processing`, `completed`, `failed`, `cancelled`), `stage_label`, `progress_pct`, `attempts`, `error_message`, and timestamps.
+- **Separated Concurrency Limits (`backend/queues/processingQueue.js`)**:
+  - `TRANSCRIPTION_CONCURRENCY=1` caps heavy ASR/diarization jobs to 1 at a time so CPU/RAM remains bounded on 8 GB local machines.
+  - `JOB_CONCURRENCY=2` bounds overall concurrent lightweight background jobs (summarization, indexing).
+- **Decoupled Pipeline Stages**:
+  1. `transcription`: Streams real-time progress from FastAPI `POST /ai/transcribe/stream` -> commits transcript + segments -> marks meeting `'transcribed'` & job `completed`.
+  2. `diarization` *(optional)*: Identifies & aligns speaker turns (`identifying_speakers` -> `aligning_speakers`) without holding up or risking the saved transcript.
+  3. `indexing`: Runs ChromaDB semantic embedding updates independently after transcription/diarization (`index_error` isolated on failure).
+- **Retries, Recovery & Cooperative Cancellation**: Transient failures retry with exponential backoff (`JOB_MAX_ATTEMPTS=3`). Cancelling an active transcription aborts the backend HTTP stream (`AbortController`), signaling FastAPI (`cancel_event`) to stop iterating remaining Whisper segments cooperatively.
 
 ## Real-Time Server-Sent Events (`backend/services/jobEvents.js`)
 
-- Authenticated endpoints `GET /api/jobs/:jobId/events` and `GET /api/meetings/:id/events` emit real-time stage updates, progress percentages, and `15s` heartbeats over an in-process Node `EventEmitter`.
-- The React frontend consumes SSE via `fetch()` `ReadableStream` with `Authorization: Bearer <JWT>` and `x-workspace-id` headers, reconnecting automatically on reload.
+- `GET /api/jobs/:jobId/events` and `GET /api/meetings/:id/events` emit real-time telemetry (`engine`, `model`, `device`, `computeType`, `audioDurationSeconds`, `processedSeconds`, `totalSeconds`, `elapsedSeconds`, `etaSeconds`, `indeterminate`, partial `segment`, `stage`, `progress`), plus snapshot telemetry recovery on reconnect/navigation and `20s` heartbeats.
+- The React client connects via authenticated `fetch()` `ReadableStream` (`Authorization: Bearer <JWT>`, `x-workspace-id` header — no JWT tokens in query strings).

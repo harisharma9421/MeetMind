@@ -1,4 +1,5 @@
 import fs from 'fs/promises';
+import { createReadStream } from 'fs';
 import { createHash } from 'crypto';
 import * as meetingModel from '../models/meetingModel.js';
 import * as actionItemModel from '../models/actionItemModel.js';
@@ -171,6 +172,16 @@ export async function removeMeeting(req, res) {
   res.json({ message: 'Meeting deleted.' });
 }
 
+async function sha256File(filePath) {
+  return new Promise((resolve, reject) => {
+    const hash = createHash('sha256');
+    const stream = createReadStream(filePath);
+    stream.on('data', (chunk) => hash.update(chunk));
+    stream.on('end', () => resolve(hash.digest('hex')));
+    stream.on('error', reject);
+  });
+}
+
 export async function uploadMedia(req, res) {
   const meeting = await accessibleMeeting(req.params.id, req.workspace.id, req.user.id);
   if (!req.file) throw httpError(400, 'Choose an audio or video file (WAV, MP3, MP4, M4A, WebM, OGG, FLAC, AAC).');
@@ -187,8 +198,7 @@ export async function uploadMedia(req, res) {
     throw err;
   }
 
-  const fileBuf = await fs.readFile(req.file.path);
-  const sha256 = createHash('sha256').update(fileBuf).digest('hex');
+  const sha256 = await sha256File(req.file.path);
 
   if (meeting.audio_url) {
     await fs.unlink(resolveStoredFile(meeting.audio_url)).catch(() => {});
@@ -232,12 +242,20 @@ export async function transcribe(req, res) {
   );
   if (!locked) throw httpError(409, 'This meeting is already being processed.');
 
+  const qualityMode = ['fast', 'balanced', 'high_accuracy'].includes(req.body?.qualityMode)
+    ? req.body.qualityMode
+    : 'balanced';
+  const defaultDiarize = qualityMode === 'fast' ? false : true;
+  const diarize = req.body?.diarize === undefined ? defaultDiarize : Boolean(req.body.diarize);
+
   const options = {
+    qualityMode,
     model: req.body?.model || undefined,
     language: req.body?.language || undefined,
-    diarize: req.body?.diarize !== false,
+    engine: req.body?.engine || undefined,
+    diarize,
     expectedSpeakers: req.body?.expectedSpeakers ? Number(req.body.expectedSpeakers) : undefined,
-    wordTimestamps: Boolean(req.body?.wordTimestamps),
+    wordTimestamps: req.body?.wordTimestamps === undefined ? undefined : Boolean(req.body.wordTimestamps),
   };
 
   let enqueued;
@@ -247,7 +265,7 @@ export async function transcribe(req, res) {
       meetingId: locked.id,
       requestedBy: req.user.id,
       jobType: 'transcription',
-      idempotencyKey: `transcription:${locked.id}:${locked.audio_url}`,
+      idempotencyKey: `transcription:${locked.id}:${locked.audio_url}:${qualityMode}:${options.model || 'default'}`,
       payload: { options },
     });
   } catch (error) {
@@ -259,6 +277,33 @@ export async function transcribe(req, res) {
     message: 'Transcription queued. Progress updates stream automatically.',
     job: toCamel(enqueued.job),
     ...await meetingPayload(locked),
+  });
+}
+
+export async function diarizeMeeting(req, res) {
+  const meeting = await accessibleMeeting(req.params.id, req.workspace.id, req.user.id);
+  if (!meeting.audio_url) {
+    throw httpError(400, 'Upload an audio or video recording before identifying speakers.');
+  }
+  const transcript = await meetingModel.getTranscript(meeting.id);
+  if (!transcript) {
+    throw httpError(409, 'Transcribe the recording first before running speaker diarization.');
+  }
+
+  const expectedSpeakers = req.body?.expectedSpeakers ? Number(req.body.expectedSpeakers) : undefined;
+  const enqueued = await enqueueBackgroundJob({
+    workspaceId: meeting.workspace_id,
+    meetingId: meeting.id,
+    requestedBy: req.user.id,
+    jobType: 'diarization',
+    idempotencyKey: `diarization:manual:${meeting.id}:${expectedSpeakers || 'auto'}:${Date.now()}`,
+    payload: { options: { expectedSpeakers } },
+  });
+
+  res.status(202).json({
+    message: 'Speaker diarization queued.',
+    job: toCamel(enqueued.job),
+    ...await meetingPayload(meeting),
   });
 }
 

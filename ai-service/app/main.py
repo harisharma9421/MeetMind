@@ -1,3 +1,4 @@
+from contextlib import asynccontextmanager
 import logging
 import time
 from pathlib import Path
@@ -17,22 +18,33 @@ from app.routes.transcribe import router as transcribe_router
 logging.basicConfig(level=logging.INFO)
 logger = logging.getLogger("meetmind.ai")
 
-app = FastAPI(title="MeetMind AI Service", version="2.0.0")
 
-
-@app.on_event("startup")
-def cleanup_stale_temp_files():
+def _cleanup_stale_temp_files() -> None:
     temp_dir = Path(settings.temp_dir)
-    if not temp_dir.exists():
-        return
-    cutoff = time.time() - 3600
-    for item in temp_dir.iterdir():
-        if item.is_file():
-            try:
-                if item.stat().st_mtime < cutoff:
-                    item.unlink(missing_ok=True)
-            except OSError:
-                pass
+    if temp_dir.exists():
+        cutoff = time.time() - 3600
+        for item in temp_dir.iterdir():
+            if item.is_file():
+                try:
+                    if item.stat().st_mtime < cutoff:
+                        item.unlink(missing_ok=True)
+                except OSError:
+                    pass
+
+
+@asynccontextmanager
+async def lifespan(_app: FastAPI):
+    _cleanup_stale_temp_files()
+    if settings.whisper_preload_model:
+        try:
+            from app.services.whisper_service import preload_default_model
+            preload_default_model()
+        except Exception as exc:
+            logger.warning("Optional model preload skipped (%s)", exc)
+    yield
+
+
+app = FastAPI(title="MeetMind AI Service", version="2.0.0", lifespan=lifespan)
 
 
 app.include_router(health_router)

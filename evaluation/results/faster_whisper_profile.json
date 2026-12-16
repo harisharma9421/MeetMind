@@ -1,0 +1,72 @@
+{
+  "ctranslate2": {
+    "version": "4.9.3",
+    "cpuComputeTypes": [
+      "float32",
+      "int8",
+      "int8_float32"
+    ],
+    "cudaDeviceCount": 1
+  },
+  "benchmarks": [
+    {
+      "engine": "faster_whisper",
+      "model": "tiny",
+      "computeType": "int8",
+      "coldLoadSeconds": 36.24,
+      "rssMB": 108.69,
+      "librispeech": {
+        "wer": 0.0667,
+        "cer": 0.0251,
+        "inferSeconds": 17.682,
+        "rtf": 0.9522
+      },
+      "ami": {
+        "wer": 0.3889,
+        "cer": 0.2436,
+        "inferSeconds": 16.118
+      },
+      "mp4_60s_vad_off_seconds": 13.6,
+      "mp4_60s_vad_on_seconds": 15.73,
+      "mp4_498s_full_seconds": 95.26,
+      "mp4_498s_rtf": 0.191,
+      "mp4_498s_segments": 96,
+      "mp4_detected_lang": "en"
+    },
+    {
+      "engine": "faster_whisper",
+      "model": "base",
+      "computeType": "int8",
+      "coldLoadSeconds": 39.856,
+      "rssMB": 101.75,
+      "librispeech": {
+        "wer": 0.1167,
+        "cer": 0.0282,
+        "inferSeconds": 20.811,
+        "rtf": 1.1207
+      },
+      "ami": {
+        "wer": 0.2222,
+        "cer": 0.1923,
+        "inferSeconds": 29.559
+      },
+      "mp4_60s_vad_off_seconds": 29.45,
+      "mp4_60s_vad_on_seconds": 31.14,
+      "mp4_498s_full_seconds": 223.7,
+      "mp4_498s_rtf": 0.4485,
+      "mp4_498s_segments": 58,
+      "mp4_detected_lang": "en"
+    }
+  ],
+  "mp4Decode": {
+    "durationSeconds": 498.81,
+    "decodeSeconds": 6.066,
+    "rssMB": 86.47
+  },
+  "diarization498s": {
+    "durationSeconds": 13.89,
+    "speakerCount": 2,
+    "turns": 140,
+    "rssMB": 130.0
+  }
+}

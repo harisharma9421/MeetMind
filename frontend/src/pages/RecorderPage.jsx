@@ -55,10 +55,16 @@ export function RecorderPage() {
   const [dragging, setDragging] = useState(false);
   const [progress, setProgress] = useState(0);
 
-  const [whisperModel, setWhisperModel] = useState('openai/whisper-base');
+  const [qualityMode, setQualityMode] = useState('balanced');
+  const [whisperModel, setWhisperModel] = useState('');
   const [language, setLanguage] = useState('');
   const [diarize, setDiarize] = useState(true);
   const [expectedSpeakers, setExpectedSpeakers] = useState('');
+
+  function selectQualityMode(nextMode) {
+    setQualityMode(nextMode);
+    setDiarize(nextMode !== 'fast');
+  }
 
   // Browser MediaRecorder state
   const [recording, setRecording] = useState(false);
@@ -77,6 +83,11 @@ export function RecorderPage() {
       if (mediaRecorderRef.current && mediaRecorderRef.current.state !== 'inactive') {
         mediaRecorderRef.current.stop();
       }
+    };
+  }, []);
+
+  useEffect(() => {
+    return () => {
       if (previewUrl) URL.revokeObjectURL(previewUrl);
     };
   }, [previewUrl]);
@@ -205,12 +216,33 @@ export function RecorderPage() {
           onUploadProgress: (ev) => setProgress(ev.total ? Math.round((ev.loaded * 100) / ev.total) : 0),
         });
         if (!String(body.transcript || '').trim()) {
-          await api.post(`/meetings/${meetingId}/transcribe`, {
-            model: whisperModel,
+          const transcribePayload = {
+            qualityMode,
+            model: whisperModel || undefined,
             language: language || undefined,
             diarize,
             expectedSpeakers: expectedSpeakers ? Number(expectedSpeakers) : undefined,
-          });
+          };
+          let transcribed = false;
+          let lastErr = null;
+          for (let attempt = 0; attempt < 3; attempt += 1) {
+            try {
+              await api.post(`/meetings/${meetingId}/transcribe`, transcribePayload);
+              transcribed = true;
+              break;
+            } catch (err) {
+              lastErr = err;
+              if (err.response) break;
+              await new Promise((r) => setTimeout(r, 1200));
+            }
+          }
+          if (!transcribed) {
+            toast?.error(
+              `Recording uploaded, but transcription could not start (${messageOf(lastErr)}). Retry from the meeting page.`,
+            );
+            navigate(`/meeting/${meetingId}`);
+            return;
+          }
         }
       }
       toast?.success('Meeting created.');
@@ -402,17 +434,25 @@ export function RecorderPage() {
             {/* Transcription & Diarization Options */}
             {file && (
               <div className="rounded-xl border border-slate-200 bg-slate-50/50 p-4 grid grid-cols-1 sm:grid-cols-2 gap-3">
-                <FormField label="Whisper model">
+                <FormField label="Transcription quality mode">
+                  <select value={qualityMode} onChange={(e) => selectQualityMode(e.target.value)} className={inputClassName}>
+                    <option value="fast">Fast · Whisper Tiny INT8 (~5x real-time)</option>
+                    <option value="balanced">Balanced · Whisper Base INT8 (Default)</option>
+                    <option value="high_accuracy">High Accuracy · Whisper Small INT8 + Word Timestamps</option>
+                  </select>
+                </FormField>
+                <FormField label="Model override" optional>
                   <select value={whisperModel} onChange={(e) => setWhisperModel(e.target.value)} className={inputClassName}>
-                    <option value="openai/whisper-tiny">whisper-tiny (fastest CPU)</option>
-                    <option value="openai/whisper-base">whisper-base (default balanced)</option>
-                    <option value="openai/whisper-small">whisper-small (higher accuracy)</option>
-                    <option value="openai/whisper-medium">whisper-medium (heavy)</option>
+                    <option value="">Use quality mode default</option>
+                    <option value="tiny">whisper-tiny (fastest CPU)</option>
+                    <option value="base">whisper-base (balanced CPU)</option>
+                    <option value="small">whisper-small (higher accuracy)</option>
+                    <option value="medium">whisper-medium (heavy CPU/GPU)</option>
                   </select>
                 </FormField>
                 <FormField label="Spoken language" optional>
                   <select value={language} onChange={(e) => setLanguage(e.target.value)} className={inputClassName}>
-                    <option value="">Auto-detect</option>
+                    <option value="">Auto-detect (en / hi / mr / multilingual)</option>
                     <option value="en">English (en)</option>
                     <option value="hi">Hindi (hi)</option>
                     <option value="mr">Marathi (mr)</option>
@@ -421,23 +461,25 @@ export function RecorderPage() {
                     <option value="de">German (de)</option>
                   </select>
                 </FormField>
-                <label className="flex items-center gap-2 text-xs text-slate-700 pt-1 cursor-pointer">
-                  <input type="checkbox" checked={diarize} onChange={(e) => setDiarize(e.target.checked)} className="h-4 w-4 rounded border-slate-300 text-indigo-600" />
-                  <span>Enable speaker diarization</span>
-                </label>
-                {diarize && (
-                  <FormField label="Expected speakers" optional>
-                    <input
-                      type="number"
-                      min={1}
-                      max={20}
-                      placeholder="Auto"
-                      value={expectedSpeakers}
-                      onChange={(e) => setExpectedSpeakers(e.target.value)}
-                      className={inputClassName}
-                    />
-                  </FormField>
-                )}
+                <div className="space-y-2 pt-1">
+                  <label className="flex items-center gap-2 text-xs text-slate-700 cursor-pointer">
+                    <input type="checkbox" checked={diarize} onChange={(e) => setDiarize(e.target.checked)} className="h-4 w-4 rounded border-slate-300 text-indigo-600" />
+                    <span>Identify speakers after transcript is ready</span>
+                  </label>
+                  {diarize && (
+                    <FormField label="Expected speakers" optional>
+                      <input
+                        type="number"
+                        min={1}
+                        max={20}
+                        placeholder="Auto"
+                        value={expectedSpeakers}
+                        onChange={(e) => setExpectedSpeakers(e.target.value)}
+                        className={inputClassName}
+                      />
+                    </FormField>
+                  )}
+                </div>
               </div>
             )}
 

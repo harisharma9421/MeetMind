@@ -23,17 +23,17 @@ _pyannote_pipeline = None
 
 
 def diarization_status() -> dict:
+    import importlib.util
+
     pyannote_installed = False
     try:
-        import pyannote.audio  # noqa: F401
-        pyannote_installed = True
+        pyannote_installed = importlib.util.find_spec("pyannote.audio") is not None
     except Exception:
         pyannote_installed = False
 
     sklearn_installed = False
     try:
-        import sklearn.cluster  # noqa: F401
-        sklearn_installed = True
+        sklearn_installed = importlib.util.find_spec("sklearn.cluster") is not None
     except Exception:
         sklearn_installed = False
 

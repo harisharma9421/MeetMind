@@ -93,7 +93,11 @@ export function SystemHealthPage() {
             />
             <HealthCard
               name="Whisper ASR"
-              detail={`${whisper.defaultModel || status?.whisperModel || 'Unavailable'} · Device: ${whisper.device || 'cpu'}`}
+              detail={
+                whisper.available
+                  ? `${whisper.engine === 'transformers' ? 'Transformers' : 'Faster-Whisper'} · ${whisper.defaultModel || status?.whisperModel} (${whisper.modelState || 'ready'}) · ${(whisper.device || 'cpu').toUpperCase()} ${(whisper.computeType || 'int8').toUpperCase()}`
+                  : 'Whisper engine unavailable'
+              }
               ok={Boolean(whisper.available)}
             />
             <HealthCard
@@ -121,14 +125,54 @@ export function SystemHealthPage() {
           </div>
 
           <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
-            <Card className="p-5 space-y-2">
+            <Card className="p-5 space-y-2.5">
               <div className="flex items-center gap-2 text-xs font-bold text-slate-900">
-                <Cpu size={15} className="text-indigo-600" /> Media decoding architecture
+                <Cpu size={15} className="text-indigo-600" /> Hardware &amp; ASR Runtime
               </div>
               <p className="text-xs text-slate-600 leading-relaxed">
                 Audio and video files decode natively in-memory via PyAV (bundled libav) and SciPy into 16 kHz mono float32 arrays.
-                System FFmpeg/FFprobe executables on PATH are {decoder.systemFfmpegRequired ? 'required' : 'not required'}.
+                System FFmpeg executables are {decoder.systemFfmpegRequired ? 'required' : 'not required'}.
               </p>
+              {whisper.hardware && (
+                <div className="grid grid-cols-2 gap-2 text-[11px] pt-1">
+                  <div className="rounded-lg bg-slate-50 border border-slate-100 px-3 py-2">
+                    <span className="text-slate-500 block">CPU / Threads</span>
+                    <strong className="font-mono-metric text-slate-900">
+                      {whisper.hardware.physicalCores}C / {whisper.hardware.logicalThreads}T (ASR={whisper.cpuThreads ?? 4})
+                    </strong>
+                  </div>
+                  <div className="rounded-lg bg-slate-50 border border-slate-100 px-3 py-2">
+                    <span className="text-slate-500 block">RAM Available</span>
+                    <strong className="font-mono-metric text-slate-900">
+                      {whisper.hardware.ramAvailableGb ?? '—'} / {whisper.hardware.ramTotalGb ?? '—'} GB
+                    </strong>
+                  </div>
+                  <div className="rounded-lg bg-slate-50 border border-slate-100 px-3 py-2">
+                    <span className="text-slate-500 block">CPU Compute Types</span>
+                    <strong className="font-mono-metric text-slate-900">
+                      {(whisper.hardware.cpuSupportedComputeTypes || ['int8', 'float32']).join(', ')}
+                    </strong>
+                  </div>
+                  <div className="rounded-lg bg-slate-50 border border-slate-100 px-3 py-2">
+                    <span className="text-slate-500 block">CUDA / GPU</span>
+                    <strong className="font-mono-metric text-slate-900">
+                      {whisper.hardware.torchCudaAvailable
+                        ? whisper.hardware.gpuName || 'CUDA Active'
+                        : `CPU Mode (CT2 CUDA GPUs: ${whisper.hardware.cudaDeviceCount ?? 0})`}
+                    </strong>
+                  </div>
+                </div>
+              )}
+              {whisper.recentPerformance && (
+                <div className="rounded-lg bg-indigo-50/70 border border-indigo-100 px-3 py-2 text-[11px] flex flex-wrap justify-between gap-2">
+                  <span className="text-indigo-900 font-semibold">
+                    Latest run: {whisper.recentPerformance.model} ({whisper.recentPerformance.computeType})
+                  </span>
+                  <span className="font-mono-metric text-indigo-700">
+                    {whisper.recentPerformance.audioDurationSeconds}s audio in {whisper.recentPerformance.inferenceSeconds}s · RTF {whisper.recentPerformance.realTimeFactor}x
+                  </span>
+                </div>
+              )}
             </Card>
 
             <Card className="p-5 space-y-2">

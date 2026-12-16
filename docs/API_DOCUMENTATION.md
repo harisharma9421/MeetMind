@@ -23,7 +23,8 @@ Authentication: `Authorization: Bearer <JWT>` and optional `x-workspace-id: <UUI
 - `GET /api/meetings/:id` — Returns `{ meeting, participants, transcript, summary, actionItems, speakers, segments, speakerParticipation, jobs }`
 - `PUT /api/meetings/:id`, `DELETE /api/meetings/:id`
 - `POST /api/meetings/:id/upload` — Multipart upload (`.wav`, `.mp3`, `.mp4`, `.m4a`, `.webm`, `.ogg`, `.flac`, `.aac`, magic-byte verified)
-- `POST /api/meetings/:id/transcribe` — Optional `{ model, language, diarize, expectedSpeakers, wordTimestamps }` -> `202` queued/inline job
+- `POST /api/meetings/:id/transcribe` — `{ qualityMode?: 'fast'|'balanced'|'high_accuracy', model?, language?, engine?, diarize?, expectedSpeakers?, wordTimestamps? }` -> `202` queued/streaming job
+- `POST /api/meetings/:id/diarize` — `{ expectedSpeakers? }` -> `202` independent speaker diarization / retry job without re-running Whisper
 - `POST /api/meetings/:id/summarize` — `202` queued/inline job
 - `POST /api/meetings/:id/reindex` — Rebuild ChromaDB index for meeting
 - `GET /api/meetings/:id/media` — Authenticated media streaming (`Accept-Ranges: bytes`)
@@ -53,8 +54,9 @@ Authentication: `Authorization: Bearer <JWT>` and optional `x-workspace-id: <UUI
 - `GET /api/datasets` — Inspect catalogued datasets, download manifests, SHA-256 checksums, and subset stats
 
 ## 7. FastAPI Internal Endpoints (`127.0.0.1:8000`)
-- `GET /health` — Media decoder, Whisper, Diarization, Groq & DB status
-- `POST /ai/transcribe` — Decodes via PyAV/SciPy + array-based Whisper + optional diarization & alignment
+- `GET /health` — Media decoder, Faster-Whisper/Transformers `modelState`, hardware telemetry, Diarization, Groq & DB status
+- `POST /ai/transcribe` — Decodes via PyAV/SciPy + Faster-Whisper/Transformers + optional diarization
+- `POST /ai/transcribe/stream` — Streaming NDJSON (`type: progress|result|cancelled|error|heartbeat`) emitting per-segment progress, ETA, and partial segments
 - `POST /ai/diarize` — Standalone diarization endpoint
 - `POST /ai/summarize` — Groq/LangChain structured intelligence
 - `POST /ai/index`, `DELETE /ai/index`, `POST /ai/assistant/chat`

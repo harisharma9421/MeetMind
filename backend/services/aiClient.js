@@ -55,12 +55,124 @@ export async function transcribeFile(filePath, filename, options = {}) {
   const buffer = await fs.readFile(filePath);
   const form = new FormData();
   form.append('file', new Blob([buffer]), filename || 'recording.wav');
+  if (options.qualityMode) form.append('quality_mode', options.qualityMode);
   if (options.model) form.append('model', options.model);
   if (options.language) form.append('language', options.language);
+  if (options.engine) form.append('engine', options.engine);
+  if (options.task) form.append('task', options.task);
   if (options.diarize !== undefined) form.append('diarize', String(Boolean(options.diarize)));
   if (options.expectedSpeakers) form.append('expected_speakers', String(options.expectedSpeakers));
   if (options.wordTimestamps !== undefined) form.append('word_timestamps', String(Boolean(options.wordTimestamps)));
-  return request('/ai/transcribe', { method: 'POST', body: form, timeoutMs: 15 * 60 * 1000 });
+  return request('/ai/transcribe', { method: 'POST', body: form, timeoutMs: 20 * 60 * 1000 });
+}
+
+export async function transcribeFileStream(
+  filePath,
+  filename,
+  options = {},
+  { onProgress, abortSignal } = {},
+) {
+  const buffer = await fs.readFile(filePath);
+  const form = new FormData();
+  form.append('file', new Blob([buffer]), filename || 'recording.wav');
+  if (options.qualityMode) form.append('quality_mode', options.qualityMode);
+  if (options.model) form.append('model', options.model);
+  if (options.language) form.append('language', options.language);
+  if (options.engine) form.append('engine', options.engine);
+  if (options.task) form.append('task', options.task);
+  if (options.wordTimestamps !== undefined) form.append('word_timestamps', String(Boolean(options.wordTimestamps)));
+
+  const timeoutSignal = AbortSignal.timeout(30 * 60 * 1000);
+  const signal = abortSignal ? AbortSignal.any([abortSignal, timeoutSignal]) : timeoutSignal;
+
+  let response;
+  try {
+    response = await fetch(`${baseUrl()}/ai/transcribe/stream`, {
+      method: 'POST',
+      headers: { 'x-internal-key': internalKey() },
+      body: form,
+      signal,
+    });
+  } catch (error) {
+    if (abortSignal?.aborted) return { cancelled: true };
+    const unreachable = error.name === 'TimeoutError'
+      ? 'The AI service took too long to respond.'
+      : 'The AI service is not running. Start the FastAPI app on port 8000 and try again.';
+    const wrapped = new Error(unreachable);
+    wrapped.status = 503;
+    wrapped.expose = true;
+    throw wrapped;
+  }
+
+  if (!response.ok || !response.body) {
+    const data = await response.json().catch(() => ({}));
+    const message = response.status === 401
+      ? 'The API could not authenticate with the AI service. Check that INTERNAL_API_KEY matches in both .env files.'
+      : detailMessage(data.detail || data.error, 'The AI service request failed.');
+    const wrapped = new Error(message);
+    wrapped.status = response.status === 401 ? 500 : response.status;
+    wrapped.expose = true;
+    throw wrapped;
+  }
+
+  const reader = response.body.getReader();
+  const decoder = new TextDecoder('utf-8');
+  let bufferText = '';
+  let finalResult = null;
+
+  const handleLine = async (line) => {
+    const trimmed = line.trim();
+    if (!trimmed) return;
+    let evt;
+    try {
+      evt = JSON.parse(trimmed);
+    } catch {
+      return;
+    }
+    if (evt.type === 'progress' && onProgress) {
+      await onProgress(evt);
+    } else if (evt.type === 'result') {
+      finalResult = evt.data;
+    } else if (evt.type === 'cancelled') {
+      finalResult = { cancelled: true };
+    } else if (evt.type === 'error') {
+      const wrapped = new Error(evt.detail || 'Transcription failed.');
+      wrapped.status = evt.statusCode || 500;
+      wrapped.expose = true;
+      throw wrapped;
+    }
+  };
+
+  try {
+    while (true) {
+      const { value, done } = await reader.read();
+      if (done) break;
+      bufferText += decoder.decode(value, { stream: true });
+      let newlineIdx = bufferText.indexOf('\n');
+      while (newlineIdx !== -1) {
+        const line = bufferText.slice(0, newlineIdx);
+        bufferText = bufferText.slice(newlineIdx + 1);
+        await handleLine(line);
+        newlineIdx = bufferText.indexOf('\n');
+      }
+    }
+    if (bufferText.trim()) {
+      await handleLine(bufferText);
+    }
+  } catch (error) {
+    if (abortSignal?.aborted) return { cancelled: true };
+    throw error;
+  }
+
+  if (!finalResult) {
+    if (abortSignal?.aborted) return { cancelled: true };
+    const wrapped = new Error('Transcription stream ended unexpectedly without returning results.');
+    wrapped.status = 502;
+    wrapped.expose = true;
+    throw wrapped;
+  }
+
+  return finalResult;
 }
 
 export async function diarizeFile(filePath, filename, { expectedSpeakers } = {}) {

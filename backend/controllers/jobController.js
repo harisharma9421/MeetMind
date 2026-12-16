@@ -1,6 +1,6 @@
 import * as jobModel from '../models/jobModel.js';
 import { cancelBackgroundJob, enqueueBackgroundJob } from '../queues/processingQueue.js';
-import { subscribeJobEvents } from '../services/jobEvents.js';
+import { getLatestJobTelemetry, subscribeJobEvents } from '../services/jobEvents.js';
 import { mapRows, toCamel } from '../utils/case.js';
 import { httpError } from '../utils/httpError.js';
 
@@ -60,15 +60,17 @@ export async function streamJobEvents(req, res) {
     res.write(`event: ${eventName}\ndata: ${JSON.stringify(data)}\n\n`);
   };
 
+  const latest = getLatestJobTelemetry(job.id);
   send('job', {
+    ...(latest || {}),
     jobId: job.id,
     meetingId: job.meeting_id,
     workspaceId: job.workspace_id,
     jobType: job.job_type,
     status: job.status,
-    stage: job.stage_label,
-    progress: job.progress_pct,
-    message: job.error_message || job.stage_label,
+    stage: latest?.stage || job.stage_label,
+    progress: latest?.progress ?? job.progress_pct,
+    message: job.error_message || latest?.message || job.stage_label,
   });
 
   const unsubscribe = subscribeJobEvents((event) => {
@@ -101,7 +103,11 @@ export async function streamMeetingEvents(req, res) {
     res.write(`event: ${eventName}\ndata: ${JSON.stringify(data)}\n\n`);
   };
 
-  send('snapshot', { meetingId, jobs: mapRows(jobs) });
+  const enrichedJobs = mapRows(jobs).map((j) => {
+    const telemetry = getLatestJobTelemetry(j.id);
+    return telemetry ? { ...j, telemetry } : j;
+  });
+  send('snapshot', { meetingId, jobs: enrichedJobs });
 
   const unsubscribe = subscribeJobEvents((event) => {
     if (event.meetingId === meetingId && event.workspaceId === req.workspace.id) {

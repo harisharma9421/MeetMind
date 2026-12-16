@@ -89,8 +89,9 @@ export function MeetingDetailPage() {
   const [muted, setMuted] = useState(false);
   const [autoScroll, setAutoScroll] = useState(true);
 
-  // Real-time SSE job status state
+  // Real-time SSE job status + progressive segment streaming state
   const [liveJob, setLiveJob] = useState(null);
+  const [streamingSegments, setStreamingSegments] = useState([]);
 
   const load = useCallback(async () => {
     try {
@@ -194,9 +195,25 @@ export function MeetingDetailPage() {
             if (!dataLine) continue;
             try {
               const evt = JSON.parse(dataLine.slice(5).trim());
-              if (evt && evt.jobId) {
-                setLiveJob(evt);
+              if (evt && Array.isArray(evt.jobs)) {
+                const activeSnap = evt.jobs.find((j) => ['queued', 'processing'].includes(j.status)) || evt.jobs[0];
+                if (activeSnap?.telemetry) {
+                  setLiveJob({ ...activeSnap.telemetry, jobId: activeSnap.id, jobType: activeSnap.jobType, status: activeSnap.status });
+                }
+              } else if (evt && evt.jobId) {
+                setLiveJob((prev) => ({ ...(prev && prev.jobId === evt.jobId ? prev : {}), ...evt }));
+                if (evt.segment) {
+                  setStreamingSegments((prev) => {
+                    if (prev.some((s) => s.segmentIndex === evt.segment.segmentIndex)) return prev;
+                    return [...prev, evt.segment];
+                  });
+                }
+                if (evt.stage === 'transcript_ready') {
+                  setStreamingSegments([]);
+                  load();
+                }
                 if (['completed', 'failed', 'cancelled'].includes(evt.status)) {
+                  setStreamingSegments([]);
                   load();
                 }
               }
@@ -550,53 +567,123 @@ export function MeetingDetailPage() {
       )}
 
       {/* Real-time SSE Background Processing Banner */}
-      {(processing || (latestJob && ['failed', 'cancelled'].includes(latestJob.status))) && (
-        <Card className="p-4 border-indigo-200 bg-indigo-50/70 space-y-2.5">
-          <div className="flex flex-wrap items-center gap-3 text-xs">
-            {processing ? (
-              <LoaderCircle size={16} className="animate-spin text-indigo-600 shrink-0" />
-            ) : (
-              <FileAudio size={16} className="text-amber-600 shrink-0" />
-            )}
-            <div className="flex-1 min-w-0">
-              <strong className="text-slate-900 block">
-                {liveJob?.message ||
-                  (displayedJobStatus === 'failed'
-                    ? `Processing failed: ${latestJob?.errorMessage || 'Check AI service health'}`
-                    : displayedJobStatus === 'cancelled'
-                      ? 'Background processing cancelled'
-                      : meeting.processingStatus === 'transcribing'
-                        ? 'Whisper audio transcription & diarization in progress...'
-                        : 'Generating structured AI summary and action items...')}
-              </strong>
-              <span className="font-mono-metric text-[11px] text-slate-600">
-                Stage: {liveJob?.stage || latestJob?.stageLabel || meeting.processingStatus}
-                {typeof (liveJob?.progress ?? latestJob?.progressPct) === 'number'
-                  ? ` · ${liveJob?.progress ?? latestJob?.progressPct}%`
-                  : ''}
-              </span>
+      {(processing || (latestJob && ['failed', 'cancelled'].includes(latestJob.status))) && (() => {
+        const currentEngine = liveJob?.engine;
+        const currentModel = liveJob?.model;
+        const currentDevice = liveJob?.device;
+        const currentCompute = liveJob?.computeType;
+        const audioDur = liveJob?.audioDurationSeconds ?? liveJob?.totalSeconds;
+        const processedSec = liveJob?.processedSeconds;
+        const elapsedSec = liveJob?.elapsedSeconds;
+        const etaSec = liveJob?.etaSeconds;
+        const isIndeterminate = Boolean(liveJob?.indeterminate);
+        const pctVal = liveJob?.progress ?? latestJob?.progressPct;
+
+        return (
+          <Card className="p-4 border-indigo-200 bg-indigo-50/70 space-y-3">
+            <div className="flex flex-wrap items-center gap-3 text-xs">
+              {processing ? (
+                <LoaderCircle size={16} className="animate-spin text-indigo-600 shrink-0" />
+              ) : (
+                <FileAudio size={16} className="text-amber-600 shrink-0" />
+              )}
+              <div className="flex-1 min-w-0">
+                <div className="flex items-center gap-2 flex-wrap">
+                  <strong className="text-slate-900">
+                    {liveJob?.message ||
+                      (displayedJobStatus === 'failed'
+                        ? `Processing failed: ${latestJob?.errorMessage || 'Check AI service health'}`
+                        : displayedJobStatus === 'cancelled'
+                          ? 'Background processing cancelled'
+                          : meeting.processingStatus === 'transcribing'
+                            ? 'Audio transcription in progress...'
+                            : latestJob?.jobType === 'diarization'
+                              ? 'Identifying speakers...'
+                              : 'Generating structured AI summary and action items...')}
+                  </strong>
+                  {currentModel && (
+                    <span className="font-mono-metric text-[10px] font-semibold px-2 py-0.5 rounded-full bg-white border border-indigo-200 text-indigo-700 uppercase">
+                      {currentEngine === 'transformers' ? 'Transformers' : 'Faster-Whisper'} · {currentModel} · {(currentDevice || 'cpu').toUpperCase()} {(currentCompute || 'int8').toUpperCase()}
+                    </span>
+                  )}
+                </div>
+                <span className="font-mono-metric text-[11px] text-slate-600 block mt-0.5">
+                  Stage: {liveJob?.stage || latestJob?.stageLabel || meeting.processingStatus}
+                  {!isIndeterminate && typeof pctVal === 'number' ? ` · ${pctVal}%` : isIndeterminate ? ' · preparing...' : ''}
+                </span>
+              </div>
+              {canEdit && processing && (liveJob?.jobId || latestJob?.id) && (
+                <Button variant="secondary" size="sm" disabled={busy} onClick={() => cancelCurrentJob(liveJob?.jobId || latestJob.id)}>
+                  <Square size={12} /> Cancel
+                </Button>
+              )}
+              {canEdit && !processing && latestJob && ['failed', 'cancelled'].includes(latestJob.status) && (
+                <Button variant="secondary" size="sm" disabled={busy} onClick={() => retryJob(latestJob.id)}>
+                  <RotateCcw size={12} /> Retry {latestJob.jobType === 'diarization' ? 'diarization' : 'job'}
+                </Button>
+              )}
             </div>
-            {canEdit && processing && (liveJob?.jobId || latestJob?.id) && (
-              <Button variant="secondary" size="sm" disabled={busy} onClick={() => cancelCurrentJob(liveJob?.jobId || latestJob.id)}>
-                <Square size={12} /> Cancel
-              </Button>
+
+            {processing && (audioDur || elapsedSec !== undefined) && (
+              <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 text-[11px]">
+                <div className="rounded-lg bg-white/80 border border-indigo-100 px-2.5 py-1.5">
+                  <span className="text-slate-500 block">Audio duration</span>
+                  <strong className="font-mono-metric text-slate-900">{audioDur ? formatTimestamp(audioDur) : '—'}</strong>
+                </div>
+                <div className="rounded-lg bg-white/80 border border-indigo-100 px-2.5 py-1.5">
+                  <span className="text-slate-500 block">Processed audio</span>
+                  <strong className="font-mono-metric text-slate-900">
+                    {processedSec !== undefined && processedSec !== null && audioDur
+                      ? `${formatTimestamp(processedSec)} / ${formatTimestamp(audioDur)}`
+                      : '—'}
+                  </strong>
+                </div>
+                <div className="rounded-lg bg-white/80 border border-indigo-100 px-2.5 py-1.5">
+                  <span className="text-slate-500 block">Elapsed time</span>
+                  <strong className="font-mono-metric text-slate-900">
+                    {elapsedSec !== undefined && elapsedSec !== null ? formatTimestamp(elapsedSec) : '00:00'}
+                  </strong>
+                </div>
+                <div className="rounded-lg bg-white/80 border border-indigo-100 px-2.5 py-1.5">
+                  <span className="text-slate-500 block">Est. remaining</span>
+                  <strong className="font-mono-metric text-slate-900">
+                    {etaSec !== undefined && etaSec !== null ? formatTimestamp(etaSec) : 'Calculating...'}
+                  </strong>
+                </div>
+              </div>
             )}
-            {canEdit && !processing && latestJob && ['failed', 'cancelled'].includes(latestJob.status) && (
-              <Button variant="secondary" size="sm" disabled={busy} onClick={() => retryJob(latestJob.id)}>
-                <RotateCcw size={12} /> Retry job
-              </Button>
+
+            {processing && (
+              isIndeterminate ? (
+                <div className="h-1.5 rounded-full bg-indigo-100 overflow-hidden">
+                  <div className="h-full w-1/3 bg-indigo-500 rounded-full animate-pulse" />
+                </div>
+              ) : typeof pctVal === 'number' ? (
+                <div className="h-1.5 rounded-full bg-indigo-100 overflow-hidden">
+                  <div
+                    className="h-full bg-indigo-600 transition-all duration-300"
+                    style={{ width: `${Math.min(100, Math.max(3, pctVal))}%` }}
+                  />
+                </div>
+              ) : null
             )}
-          </div>
-          {processing && typeof (liveJob?.progress ?? latestJob?.progressPct) === 'number' && (
-            <div className="h-1.5 rounded-full bg-indigo-100 overflow-hidden">
-              <div
-                className="h-full bg-indigo-600 transition-all duration-300"
-                style={{ width: `${Math.min(100, Math.max(5, liveJob?.progress ?? latestJob?.progressPct ?? 5))}%` }}
-              />
-            </div>
-          )}
-        </Card>
-      )}
+
+            {processing && streamingSegments.length > 0 && (
+              <div className="rounded-lg bg-white/90 border border-indigo-100 p-2.5 space-y-1 max-h-28 overflow-y-auto">
+                <span className="text-[10px] font-semibold uppercase tracking-wider text-indigo-600 block">
+                  Live partial transcript ({streamingSegments.length} segments so far — in progress)
+                </span>
+                {streamingSegments.slice(-3).map((seg) => (
+                  <p key={seg.segmentIndex} className="text-xs text-slate-700">
+                    <span className="font-mono-metric text-[10px] text-slate-400 mr-1.5">[{formatTimestamp(seg.startTime)}]</span>
+                    {seg.text}
+                  </p>
+                ))}
+              </div>
+            )}
+          </Card>
+        );
+      })()}
 
       {/* Authenticated Audio Sync Player */}
       {mediaBlobUrl && (
@@ -744,6 +831,16 @@ export function MeetingDetailPage() {
                     {canEdit && !editingTranscript && (
                       <Button variant="ghost" size="sm" onClick={() => setEditingTranscript(true)}>
                         Edit full text
+                      </Button>
+                    )}
+                    {canEdit && meeting.audioUrl && (
+                      <Button
+                        variant="secondary"
+                        size="sm"
+                        disabled={busy || processing}
+                        onClick={() => runAction('diarize', 'Speaker identification queued.')}
+                      >
+                        <Users size={13} /> {speakers.length ? 'Re-identify speakers' : 'Identify speakers'}
                       </Button>
                     )}
                     {canEdit && (

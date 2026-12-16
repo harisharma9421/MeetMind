@@ -63,3 +63,128 @@ def test_diarization_and_speaker_alignment():
     aligned = align_speakers_with_segments(segments, diar["turns"])
     assert aligned[0]["speakerLabel"] == "Speaker 1"
     assert aligned[1]["speakerLabel"] == "Speaker 2"
+
+
+def test_quality_modes_and_model_manager_reuse(tmp_path: Path):
+    from app.services.model_manager import ModelManager
+    from app.services.whisper_service import resolve_transcription_options
+
+    fast_opts = resolve_transcription_options(quality_mode="fast")
+    assert fast_opts.model_key == "tiny"
+    assert fast_opts.beam_size == 1
+    assert fast_opts.vad_enabled is True
+    assert fast_opts.word_timestamps is False
+
+    hi_opts = resolve_transcription_options(quality_mode="high_accuracy")
+    assert hi_opts.model_key == "small"
+    assert hi_opts.beam_size == 2
+    assert hi_opts.word_timestamps is True
+
+    mgr = ModelManager()
+    loads = {"count": 0}
+
+    def fake_loader(disk_cached: bool):
+        loads["count"] += 1
+        return {"loaded": True, "diskCached": disk_cached}
+
+    m1, _, ram1 = mgr.get_or_load("faster_whisper:tiny:cpu:int8", str(tmp_path), fake_loader)
+    m2, _, ram2 = mgr.get_or_load("faster_whisper:tiny:cpu:int8", str(tmp_path), fake_loader)
+    assert loads["count"] == 1
+    assert m1 is m2
+    assert ram1 is False
+    assert ram2 is True
+
+
+def test_faster_whisper_streaming_progress_and_cuda_fallback():
+    from types import SimpleNamespace
+    from app.services.faster_whisper_engine import transcribe_with_faster_whisper
+    from app.services.model_manager import model_manager
+    from app.services.transcription_engine import ResolvedTranscriptionOptions
+
+    class FakeSegment:
+        def __init__(self, start, end, text):
+            self.start = start
+            self.end = end
+            self.text = text
+            self.words = []
+
+    class FakeModel:
+        def transcribe(self, samples, **kwargs):
+            assert kwargs["vad_filter"] is True
+            assert kwargs["beam_size"] == 1
+            return iter([
+                FakeSegment(0.0, 2.5, "Welcome everyone."),
+                FakeSegment(2.6, 5.0, "Let's finalize the roadmap."),
+            ]), SimpleNamespace(language="en", language_probability=0.98)
+
+    model_manager._models["faster_whisper:tiny:cpu:int8"] = FakeModel()
+    events = []
+    try:
+        res = transcribe_with_faster_whisper(
+            samples=np.zeros(16000 * 6, dtype=np.float32),
+            duration_seconds=6.0,
+            options=ResolvedTranscriptionOptions(
+                engine="faster_whisper",
+                quality_mode="fast",
+                model_key="tiny",
+                device="cpu",
+                compute_type="int8",
+                cpu_threads=4,
+                num_workers=1,
+                beam_size=1,
+                vad_enabled=True,
+                word_timestamps=False,
+                language=None,
+                task="transcribe",
+            ),
+            progress_cb=events.append,
+        )
+    finally:
+        model_manager._models.pop("faster_whisper:tiny:cpu:int8", None)
+
+    assert res["language"] == "en"
+    assert len(res["segments"]) == 2
+    assert "Welcome everyone." in res["transcript"]
+    assert any(e.get("stage") == "transcribing_audio" for e in events)
+    assert any(e.get("segment", {}).get("text") == "Welcome everyone." for e in events)
+
+
+def test_transformers_fallback_avoids_deprecated_chunk_length_s():
+    from app.services.model_manager import model_manager
+    from app.services.transformers_engine import transcribe_with_transformers
+    from app.services.transcription_engine import ResolvedTranscriptionOptions
+
+    captured = {}
+
+    def fake_tf_pipe(payload, **kwargs):
+        captured["kwargs"] = kwargs
+        return {"text": "Clean config test.", "chunks": [{"timestamp": (0.0, 1.2), "text": "Clean config test."}]}
+
+    model_manager._models["transformers:base:cpu:float32"] = fake_tf_pipe
+    try:
+        res = transcribe_with_transformers(
+            samples=np.zeros(16000 * 2, dtype=np.float32),
+            duration_seconds=2.0,
+            options=ResolvedTranscriptionOptions(
+                engine="transformers",
+                quality_mode="balanced",
+                model_key="base",
+                device="cpu",
+                compute_type="float32",
+                cpu_threads=4,
+                num_workers=1,
+                beam_size=1,
+                vad_enabled=False,
+                word_timestamps=False,
+                language="en",
+                task="transcribe",
+            ),
+        )
+    finally:
+        model_manager._models.pop("transformers:base:cpu:float32", None)
+
+    assert "chunk_length_s" not in captured["kwargs"]
+    assert "stride_length_s" not in captured["kwargs"]
+    assert captured["kwargs"]["generate_kwargs"] == {"task": "transcribe", "language": "en"}
+    assert res["transcript"] == "Clean config test."
+

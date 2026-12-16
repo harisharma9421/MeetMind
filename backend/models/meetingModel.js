@@ -555,6 +555,88 @@ async function syncFullTranscriptFromSegments(client, meetingId) {
   );
 }
 
+export async function applySpeakerTurns(meetingId, turns = []) {
+  if (!Array.isArray(turns) || !turns.length) {
+    return { updatedCount: 0, speakerCount: 0 };
+  }
+  return withTransaction(async (client) => {
+    const segRes = await client.query(
+      `SELECT id, start_ms, end_ms FROM transcript_segments WHERE meeting_id = $1 ORDER BY segment_index ASC, start_ms ASC`,
+      [meetingId],
+    );
+    if (!segRes.rows.length) {
+      return { updatedCount: 0, speakerCount: 0 };
+    }
+
+    const existingSpeakers = await client.query(
+      `SELECT id, speaker_key, display_name FROM speakers WHERE meeting_id = $1`,
+      [meetingId],
+    );
+    const speakerByKey = new Map(existingSpeakers.rows.map((r) => [r.speaker_key, r]));
+
+    for (const turn of turns) {
+      const key = String(turn.speakerKey || '').trim();
+      if (!key || speakerByKey.has(key)) continue;
+      const color = SPEAKER_COLORS[speakerByKey.size % SPEAKER_COLORS.length];
+      const displayName = String(turn.speakerLabel || key).trim().slice(0, 120);
+      const inserted = await client.query(
+        `INSERT INTO speakers (meeting_id, speaker_key, display_name, color)
+         VALUES ($1, $2, $3, $4)
+         ON CONFLICT (meeting_id, speaker_key) DO UPDATE SET updated_at = NOW()
+         RETURNING id, speaker_key, display_name`,
+        [meetingId, key, displayName, color],
+      );
+      speakerByKey.set(key, inserted.rows[0]);
+    }
+
+    const normalizedTurns = turns.map((t) => ({
+      speakerKey: String(t.speakerKey || '').trim(),
+      startMs: Math.round(Number(t.startTime || 0) * 1000),
+      endMs: Math.round(Number(t.endTime || 0) * 1000),
+    }));
+
+    let updatedCount = 0;
+    for (const seg of segRes.rows) {
+      let bestKey = null;
+      let bestOverlap = 0;
+      for (const turn of normalizedTurns) {
+        const overlap = Math.min(seg.end_ms, turn.endMs) - Math.max(seg.start_ms, turn.startMs);
+        if (overlap > bestOverlap) {
+          bestOverlap = overlap;
+          bestKey = turn.speakerKey;
+        }
+      }
+      if (!bestKey && normalizedTurns.length) {
+        const mid = (seg.start_ms + seg.end_ms) / 2;
+        let bestDist = Number.POSITIVE_INFINITY;
+        for (const turn of normalizedTurns) {
+          const turnMid = (turn.startMs + turn.endMs) / 2;
+          const dist = Math.abs(turnMid - mid);
+          if (dist < bestDist) {
+            bestDist = dist;
+            bestKey = turn.speakerKey;
+          }
+        }
+      }
+
+      const speakerId = bestKey && speakerByKey.has(bestKey) ? speakerByKey.get(bestKey).id : null;
+      if (speakerId) {
+        await client.query(
+          `UPDATE transcript_segments SET speaker_id = $1, updated_at = NOW() WHERE id = $2`,
+          [speakerId, seg.id],
+        );
+        updatedCount += 1;
+      }
+    }
+
+    if (updatedCount > 0) {
+      await syncFullTranscriptFromSegments(client, meetingId);
+    }
+
+    return { updatedCount, speakerCount: speakerByKey.size };
+  });
+}
+
 export async function getSpeakerParticipation(meetingId) {
   const result = await query(
     `SELECT COALESCE(s.id::text, 'unassigned') AS speaker_id,
