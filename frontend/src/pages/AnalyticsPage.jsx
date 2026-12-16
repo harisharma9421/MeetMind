@@ -11,6 +11,8 @@ import { ErrorState } from '../components/ui/ErrorState';
 import { CardSkeleton } from '../components/ui/Skeleton';
 import { useToast } from '../components/ui/Toast';
 
+import { isOverdueTask } from '../utils/tasks';
+
 export function AnalyticsPage() {
   const { activeWorkspaceId } = useWorkspace();
   const toast = useToast();
@@ -35,14 +37,13 @@ export function AnalyticsPage() {
       ? Math.round((dashboard.completedTasks / dashboard.totalActionItems) * 100)
       : 0;
 
-  const overdueCount = items.filter(
-    (t) => t.status !== 'Completed' && t.deadlineDate && t.deadlineDate < new Date().toISOString().slice(0, 10),
-  ).length;
+  const overdueCount = items.filter((t) => isOverdueTask(t)).length;
 
   const statusBreakdown = [
-    { name: 'Pending', count: dashboard?.pendingTasks ?? 0 },
-    { name: 'In Progress', count: dashboard?.inProgressTasks ?? 0 },
-    { name: 'Completed', count: dashboard?.completedTasks ?? 0 },
+    { name: 'Backlog', count: dashboard?.backlogTasks ?? dashboard?.pendingTasks ?? 0 },
+    { name: 'Doing', count: dashboard?.doingTasks ?? 0 },
+    { name: 'Review', count: dashboard?.reviewTasks ?? 0 },
+    { name: 'Done', count: dashboard?.doneTasks ?? dashboard?.completedTasks ?? 0 },
   ];
 
   async function exportCsv() {

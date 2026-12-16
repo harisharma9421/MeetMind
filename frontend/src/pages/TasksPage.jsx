@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useState } from 'react';
-import { Link } from 'react-router-dom';
+import { Link, useNavigate } from 'react-router-dom';
 import {
   ArrowDownToLine,
   ArrowRight,
@@ -12,12 +12,12 @@ import {
   Plus,
   Search,
   Settings,
+  Sparkles,
   Trash2,
   Users,
 } from 'lucide-react';
 import { api, downloadBlob, messageOf } from '../api';
 import { useWorkspace } from '../context/WorkspaceContext';
-import { dateLabel } from '../utils/format';
 import { Button } from '../components/ui/Button';
 import { Card, PageHeader } from '../components/ui/Card';
 import { PriorityBadge } from '../components/ui/Badge';
@@ -28,20 +28,43 @@ import { ConfirmDialog } from '../components/ui/ConfirmDialog';
 import { FormField, inputClassName } from '../components/ui/FormField';
 import { TableSkeleton } from '../components/ui/Skeleton';
 import { useToast } from '../components/ui/Toast';
+import { KanbanBoard } from '../components/tasks/KanbanBoard';
+import { CalendarView } from '../components/tasks/CalendarView';
+import { TaskDetailDrawer } from '../components/tasks/TaskDetailDrawer';
+import {
+  KANBAN_COLUMNS,
+  displayAssignee,
+  displayDeadline,
+  isOverdueTask,
+  normalizeTaskStatus,
+  taskTitle,
+} from '../utils/tasks';
 
-const STATUSES = ['Pending', 'In Progress', 'Completed'];
+const VIEW_ROUTES = {
+  list: '/tasks',
+  kanban: '/kanban',
+  calendar: '/calendar',
+};
 
 export function TasksPage({ initialView = 'list' }) {
   const { activeWorkspaceId, canEdit } = useWorkspace();
+  const navigate = useNavigate();
   const toast = useToast();
 
   const [view, setView] = useState(initialView);
   const [data, setData] = useState(null);
   const [meetings, setMeetings] = useState([]);
-  const [filters, setFilters] = useState({ status: '', assignee: '', meetingId: '', search: '' });
+  const [filters, setFilters] = useState({
+    status: '',
+    priority: '',
+    assignee: '',
+    meetingId: '',
+    due: '',
+    search: '',
+  });
   const [error, setError] = useState('');
-  const [editing, setEditing] = useState(null);
-  const [creating, setCreating] = useState(false);
+  const [activeTask, setActiveTask] = useState(null);
+  const [creatingOpts, setCreatingOpts] = useState(null);
   const [deleteTarget, setDeleteTarget] = useState(null);
   const [busy, setBusy] = useState(false);
 
@@ -65,27 +88,54 @@ export function TasksPage({ initialView = 'list' }) {
   }, [activeWorkspaceId, filters]);
 
   useEffect(() => {
-    const timer = setTimeout(load, 180);
+    const timer = setTimeout(load, 150);
     return () => clearTimeout(timer);
   }, [load]);
 
-  async function updateStatus(task, status) {
+  function switchView(nextView) {
+    setView(nextView);
+    if (VIEW_ROUTES[nextView]) {
+      navigate(VIEW_ROUTES[nextView]);
+    }
+  }
+
+  async function moveOrUpdateStatus(task, nextStatus, nextPosition = null) {
+    const previousItems = data?.actionItems || [];
+    const normalizedStatus = normalizeTaskStatus(nextStatus);
+    const optimisticPosition = nextPosition !== null ? nextPosition : Number(task.position || 0);
+
+    // Optimistic state update
+    setData((prev) => {
+      if (!prev) return prev;
+      return {
+        ...prev,
+        actionItems: prev.actionItems.map((it) =>
+          it.id === task.id
+            ? { ...it, status: normalizedStatus, position: optimisticPosition }
+            : it,
+        ),
+      };
+    });
+
     try {
-      await api.put(`/action-items/${task.id}`, { ...task, status });
-      toast?.success(`Task marked "${status}".`);
+      await api.patch(`/action-items/${task.id}/move`, {
+        status: normalizedStatus,
+        ...(nextPosition !== null ? { position: nextPosition } : {}),
+      });
       await load();
     } catch (err) {
+      // Rollback cleanly on error
+      setData((prev) => (prev ? { ...prev, actionItems: previousItems } : prev));
       toast?.error(messageOf(err));
     }
   }
 
-  async function saveEdit(event) {
-    event.preventDefault();
+  async function saveDrawerTask(taskId, fields) {
     setBusy(true);
     try {
-      await api.put(`/action-items/${editing.id}`, Object.fromEntries(new FormData(event.currentTarget).entries()));
-      setEditing(null);
-      toast?.success('Action item updated.');
+      await api.put(`/action-items/${taskId}`, fields);
+      setActiveTask(null);
+      toast?.success('Task updated.');
       await load();
     } catch (err) {
       toast?.error(messageOf(err));
@@ -98,9 +148,13 @@ export function TasksPage({ initialView = 'list' }) {
     event.preventDefault();
     setBusy(true);
     try {
-      await api.post('/action-items', Object.fromEntries(new FormData(event.currentTarget).entries()));
-      setCreating(false);
-      toast?.success('Action item created.');
+      const form = Object.fromEntries(new FormData(event.currentTarget).entries());
+      await api.post('/action-items', {
+        ...form,
+        deadline: form.deadline || (form.deadlineDate ? form.deadlineDate : 'Not specified'),
+      });
+      setCreatingOpts(null);
+      toast?.success('Task created.');
       await load();
     } catch (err) {
       toast?.error(messageOf(err));
@@ -114,7 +168,8 @@ export function TasksPage({ initialView = 'list' }) {
     setBusy(true);
     try {
       await api.delete(`/action-items/${deleteTarget.id}`);
-      toast?.success('Action item deleted.');
+      toast?.success('Task deleted.');
+      if (activeTask?.id === deleteTarget.id) setActiveTask(null);
       setDeleteTarget(null);
       await load();
     } catch (err) {
@@ -137,16 +192,31 @@ export function TasksPage({ initialView = 'list' }) {
   }
 
   const items = data?.actionItems || [];
-  const pendingCount = items.filter((x) => x.status === 'Pending').length;
-  const progressCount = items.filter((x) => x.status === 'In Progress').length;
-  const doneCount = items.filter((x) => x.status === 'Completed').length;
+  const members = data?.members || [];
+  const countByCol = Object.fromEntries(
+    KANBAN_COLUMNS.map((c) => [c.key, items.filter((x) => normalizeTaskStatus(x.status) === c.key).length]),
+  );
+
+  const pageTitle =
+    view === 'kanban'
+      ? 'Kanban board'
+      : view === 'calendar'
+        ? 'Task calendar'
+        : 'Action items';
+
+  const pageDesc =
+    view === 'kanban'
+      ? `${items.length} approved tasks · ${countByCol.done || 0} done`
+      : view === 'calendar'
+        ? 'Monthly schedule of approved action items synchronized with Kanban.'
+        : 'Approved commitments synchronized across List, Kanban, and Calendar.';
 
   return (
     <div className="space-y-5">
       <PageHeader
         eyebrow="EXECUTION & ACCOUNTABILITY"
-        title="Action items"
-        description="Track commitments across List, Kanban, and Calendar views."
+        title={pageTitle}
+        description={pageDesc}
         action={
           <>
             <div className="inline-flex rounded-lg border border-slate-200 bg-white p-0.5">
@@ -158,7 +228,7 @@ export function TasksPage({ initialView = 'list' }) {
                 <button
                   key={key}
                   type="button"
-                  onClick={() => setView(key)}
+                  onClick={() => switchView(key)}
                   className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-md text-xs font-semibold transition-colors cursor-pointer ${
                     view === key ? 'bg-indigo-600 text-white' : 'text-slate-600 hover:text-slate-900'
                   }`}
@@ -171,8 +241,8 @@ export function TasksPage({ initialView = 'list' }) {
               <ArrowDownToLine size={14} /> Export CSV
             </Button>
             {canEdit && (
-              <Button size="sm" onClick={() => setCreating(true)} disabled={!meetings.length}>
-                <Plus size={14} /> Add task
+              <Button size="sm" onClick={() => setCreatingOpts({ status: 'backlog', deadlineDate: '' })} disabled={!meetings.length}>
+                <Plus size={14} /> Create Task
               </Button>
             )}
           </>
@@ -181,292 +251,282 @@ export function TasksPage({ initialView = 'list' }) {
 
       <ErrorState error={error} onRetry={load} />
 
-      {/* Summary Strip */}
-      <div className="grid grid-cols-3 gap-3">
-        <Card className="px-4 py-3 flex items-center gap-3">
-          <span className="w-2.5 h-2.5 rounded-full bg-amber-500" />
-          <div>
-            <div className="font-mono-metric text-lg font-bold text-slate-900">{data ? pendingCount : '—'}</div>
-            <div className="text-[11px] text-slate-500">Pending</div>
-          </div>
-        </Card>
-        <Card className="px-4 py-3 flex items-center gap-3">
-          <span className="w-2.5 h-2.5 rounded-full bg-indigo-500" />
-          <div>
-            <div className="font-mono-metric text-lg font-bold text-slate-900">{data ? progressCount : '—'}</div>
-            <div className="text-[11px] text-slate-500">In progress</div>
-          </div>
-        </Card>
-        <Card className="px-4 py-3 flex items-center gap-3">
-          <span className="w-2.5 h-2.5 rounded-full bg-emerald-500" />
-          <div>
-            <div className="font-mono-metric text-lg font-bold text-slate-900">{data ? doneCount : '—'}</div>
-            <div className="text-[11px] text-slate-500">Completed</div>
-          </div>
-        </Card>
+      {/* 4-Column Summary Strip */}
+      <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
+        {KANBAN_COLUMNS.map((col) => (
+          <Card key={col.key} className="px-4 py-3 flex items-center gap-3">
+            <span className={`w-2.5 h-2.5 rounded-full ${col.dotCls}`} />
+            <div>
+              <div className="font-mono-metric text-lg font-bold text-slate-900">
+                {data ? countByCol[col.key] : '—'}
+              </div>
+              <div className="text-[11px] text-slate-500">{col.label}</div>
+            </div>
+          </Card>
+        ))}
       </div>
 
-      {/* Filters */}
+      {/* Compact Filters Toolbar */}
       <Card className="p-3 flex flex-wrap items-center gap-2.5">
-        <label className="relative flex-1 min-w-[200px]">
+        <label className="relative flex-1 min-w-[180px]">
           <Search size={14} className="absolute left-3 top-1/2 -translate-y-1/2 text-slate-400" />
           <input
             value={filters.search}
             onChange={(e) => setFilters((f) => ({ ...f, search: e.target.value }))}
-            placeholder="Search tasks..."
+            placeholder="Search approved tasks..."
             className="w-full h-9 pl-8 pr-3 rounded-lg border border-slate-200 bg-slate-50 text-xs focus:bg-white focus:outline-none focus:ring-2 focus:ring-indigo-500/20"
           />
         </label>
+        {view === 'list' && (
+          <select
+            aria-label="Filter by status"
+            value={filters.status}
+            onChange={(e) => setFilters((f) => ({ ...f, status: e.target.value }))}
+            className="h-9 rounded-lg border border-slate-200 bg-white px-2.5 text-xs text-slate-700"
+          >
+            <option value="">All statuses</option>
+            {KANBAN_COLUMNS.map((c) => <option key={c.key} value={c.key}>{c.label}</option>)}
+          </select>
+        )}
         <select
-          aria-label="Filter by status"
-          value={filters.status}
-          onChange={(e) => setFilters((f) => ({ ...f, status: e.target.value }))}
-          className="h-9 rounded-lg border border-slate-200 bg-white px-3 text-xs text-slate-700"
+          aria-label="Filter by priority"
+          value={filters.priority}
+          onChange={(e) => setFilters((f) => ({ ...f, priority: e.target.value }))}
+          className="h-9 rounded-lg border border-slate-200 bg-white px-2.5 text-xs text-slate-700"
         >
-          <option value="">All statuses</option>
-          {STATUSES.map((s) => <option key={s}>{s}</option>)}
+          <option value="">All priorities</option>
+          <option value="Urgent">Urgent</option>
+          <option value="High">High</option>
+          <option value="Medium">Medium</option>
+          <option value="Low">Low</option>
         </select>
         <select
           aria-label="Filter by assignee"
           value={filters.assignee}
           onChange={(e) => setFilters((f) => ({ ...f, assignee: e.target.value }))}
-          className="h-9 rounded-lg border border-slate-200 bg-white px-3 text-xs text-slate-700"
+          className="h-9 rounded-lg border border-slate-200 bg-white px-2.5 text-xs text-slate-700 max-w-[160px]"
         >
           <option value="">All assignees</option>
-          {(data?.assignees || []).map((a) => <option key={a}>{a}</option>)}
+          {(data?.assignees || []).map((a) => (
+            <option key={a} value={a}>{a === 'Not specified' ? 'Unassigned' : a}</option>
+          ))}
         </select>
         <select
           aria-label="Filter by meeting"
           value={filters.meetingId}
           onChange={(e) => setFilters((f) => ({ ...f, meetingId: e.target.value }))}
-          className="h-9 rounded-lg border border-slate-200 bg-white px-3 text-xs text-slate-700 max-w-[220px]"
+          className="h-9 rounded-lg border border-slate-200 bg-white px-2.5 text-xs text-slate-700 max-w-[190px]"
         >
           <option value="">All meetings</option>
           {meetings.map((m) => <option key={m.id} value={m.id}>{m.title}</option>)}
+        </select>
+        <select
+          aria-label="Filter by due date"
+          value={filters.due}
+          onChange={(e) => setFilters((f) => ({ ...f, due: e.target.value }))}
+          className="h-9 rounded-lg border border-slate-200 bg-white px-2.5 text-xs text-slate-700"
+        >
+          <option value="">Any due date</option>
+          <option value="overdue">Overdue</option>
+          <option value="today">Due today</option>
+          <option value="upcoming">Upcoming</option>
+          <option value="unscheduled">Unscheduled</option>
         </select>
       </Card>
 
       {!data ? (
         <Card><TableSkeleton rows={5} /></Card>
+      ) : view === 'kanban' ? (
+        <KanbanBoard
+          items={items}
+          canEdit={canEdit}
+          onMoveTask={moveOrUpdateStatus}
+          onAddTask={(colKey) => setCreatingOpts({ status: colKey, deadlineDate: '' })}
+          onOpenTask={(task) => setActiveTask(task)}
+        />
+      ) : view === 'calendar' ? (
+        <CalendarView
+          items={items}
+          canEdit={canEdit}
+          onOpenTask={(task) => setActiveTask(task)}
+          onToggleComplete={(task) =>
+            moveOrUpdateStatus(task, normalizeTaskStatus(task.status) === 'done' ? 'backlog' : 'done')
+          }
+          onCreateTaskForDate={(dateStr) => setCreatingOpts({ status: 'backlog', deadlineDate: dateStr })}
+        />
       ) : !items.length ? (
         <Card>
           <EmptyState
             icon={ListTodo}
-            title="No action items found"
-            description="Adjust your filters or generate a meeting summary to extract tasks."
+            title="No published action items yet"
+            description="Approve extracted AI suggestions inside a meeting or create a task manually."
             action={
               canEdit && meetings.length > 0 && (
-                <Button size="sm" onClick={() => setCreating(true)}>
-                  <Plus size={14} /> Add task
+                <Button size="sm" onClick={() => setCreatingOpts({ status: 'backlog', deadlineDate: '' })}>
+                  <Plus size={14} /> Create Task
                 </Button>
               )
             }
           />
         </Card>
-      ) : view === 'kanban' ? (
-        <div className="grid grid-cols-1 md:grid-cols-3 gap-4 items-start">
-          {STATUSES.map((colStatus) => {
-            const colItems = items.filter((t) => t.status === colStatus);
+      ) : (
+        <Card className="divide-y divide-slate-100">
+          {items.map((task) => {
+            const done = normalizeTaskStatus(task.status) === 'done';
+            const overdue = isOverdueTask(task);
             return (
-              <div key={colStatus} className="rounded-xl border border-slate-200 bg-slate-100/70 p-3 space-y-3">
-                <div className="flex items-center justify-between px-1">
-                  <span className="text-xs font-bold text-slate-700">{colStatus}</span>
-                  <span className="font-mono-metric text-[11px] font-semibold px-2 py-0.5 rounded-full bg-white text-slate-600 border border-slate-200">
-                    {colItems.length}
-                  </span>
+              <div key={task.id} className="p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3 hover:bg-slate-50/60">
+                <div className="flex items-start gap-3 min-w-0 flex-1">
+                  <button
+                    type="button"
+                    disabled={!canEdit}
+                    onClick={() => moveOrUpdateStatus(task, done ? 'backlog' : 'done')}
+                    aria-label="Toggle task completion"
+                    className={`mt-0.5 w-5 h-5 rounded-md border flex items-center justify-center shrink-0 cursor-pointer ${
+                      done
+                        ? 'bg-emerald-600 border-emerald-600 text-white'
+                        : 'border-slate-300 bg-white text-transparent hover:border-indigo-500'
+                    }`}
+                  >
+                    <Check size={12} />
+                  </button>
+                  <div className="min-w-0 flex-1">
+                    <div className="flex items-center gap-2 flex-wrap">
+                      <button
+                        type="button"
+                        onClick={() => setActiveTask(task)}
+                        className={`text-left text-sm font-semibold hover:text-indigo-700 cursor-pointer ${
+                          done ? 'line-through text-slate-400' : 'text-slate-900'
+                        }`}
+                      >
+                        {taskTitle(task)}
+                      </button>
+                      {task.aiGenerated && (
+                        <span className="inline-flex items-center gap-1 rounded border border-indigo-200 bg-indigo-50 px-1.5 py-0.5 text-[10px] font-semibold text-indigo-700">
+                          <Sparkles size={9} /> AI
+                        </span>
+                      )}
+                      {overdue && (
+                        <span className="inline-flex items-center rounded border border-rose-200 bg-rose-50 px-1.5 py-0.5 text-[10px] font-semibold text-rose-700">
+                          Overdue
+                        </span>
+                      )}
+                    </div>
+                    <div className="flex flex-wrap items-center gap-3 text-xs text-slate-500 mt-1">
+                      <span className="inline-flex items-center gap-1"><Users size={12} /> {displayAssignee(task)}</span>
+                      <span className={`inline-flex items-center gap-1 ${overdue ? 'text-rose-600 font-semibold' : ''}`}>
+                        <Clock3 size={12} /> {displayDeadline(task)}
+                      </span>
+                      <Link to={`/meeting/${task.meetingId}`} className="inline-flex items-center gap-1 text-indigo-600 hover:underline">
+                        {task.meetingTitle} <ArrowRight size={11} />
+                      </Link>
+                    </div>
+                  </div>
                 </div>
-                <div className="space-y-2.5">
-                  {colItems.map((task) => (
-                    <Card key={task.id} className="p-3.5 space-y-2.5">
-                      <div className="flex items-start justify-between gap-2">
-                        <PriorityBadge priority={task.priority} />
-                        {canEdit && (
-                          <div className="flex items-center gap-1">
-                            <button type="button" onClick={() => setEditing(task)} aria-label="Edit task" className="p-1 text-slate-400 hover:text-indigo-600 cursor-pointer">
-                              <Settings size={13} />
-                            </button>
-                            <button type="button" onClick={() => setDeleteTarget(task)} aria-label="Delete task" className="p-1 text-slate-400 hover:text-rose-600 cursor-pointer">
-                              <Trash2 size={13} />
-                            </button>
-                          </div>
-                        )}
-                      </div>
-                      <p className="text-xs font-semibold text-slate-900 leading-snug">{task.taskDescription}</p>
-                      <div className="text-[11px] text-slate-500 flex items-center justify-between gap-2">
-                        <span className="truncate">{task.assignedTo}</span>
-                        <span className="font-mono-metric shrink-0">{task.deadline}</span>
-                      </div>
-                      <div className="pt-2 border-t border-slate-100 flex items-center justify-between gap-2">
-                        <Link to={`/meeting/${task.meetingId}`} className="text-[11px] text-indigo-600 hover:underline truncate">
-                          {task.meetingTitle}
-                        </Link>
-                        {canEdit && (
-                          <select
-                            aria-label="Move status"
-                            value={task.status}
-                            onChange={(e) => updateStatus(task, e.target.value)}
-                            className="text-[11px] rounded border border-slate-200 px-1.5 py-0.5 bg-white"
-                          >
-                            {STATUSES.map((s) => <option key={s}>{s}</option>)}
-                          </select>
-                        )}
-                      </div>
-                    </Card>
-                  ))}
+
+                <div className="flex items-center gap-2 shrink-0">
+                  <PriorityBadge priority={task.priority} />
+                  {canEdit && (
+                    <>
+                      <select
+                        aria-label="Task status"
+                        value={normalizeTaskStatus(task.status)}
+                        onChange={(e) => moveOrUpdateStatus(task, e.target.value)}
+                        className="h-8 rounded-lg border border-slate-200 bg-white px-2 text-xs text-slate-700"
+                      >
+                        {KANBAN_COLUMNS.map((c) => <option key={c.key} value={c.key}>{c.label}</option>)}
+                      </select>
+                      <button
+                        type="button"
+                        onClick={() => setActiveTask(task)}
+                        aria-label="Edit task"
+                        className="p-1.5 rounded-lg text-slate-400 hover:text-indigo-600 hover:bg-indigo-50 cursor-pointer"
+                      >
+                        <Settings size={15} />
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setDeleteTarget(task)}
+                        aria-label="Delete task"
+                        className="p-1.5 rounded-lg text-slate-400 hover:text-rose-600 hover:bg-rose-50 cursor-pointer"
+                      >
+                        <Trash2 size={15} />
+                      </button>
+                    </>
+                  )}
                 </div>
               </div>
             );
           })}
-        </div>
-      ) : view === 'calendar' ? (
-        <Card className="p-5 space-y-4">
-          <h2 className="text-sm font-bold text-slate-900">Action item deadline schedule</h2>
-          <div className="divide-y divide-slate-100">
-            {items
-              .slice()
-              .sort((a, b) => (a.deadlineDate || '9999-12-31').localeCompare(b.deadlineDate || '9999-12-31'))
-              .map((task) => (
-                <div key={task.id} className="py-3 flex flex-col sm:flex-row sm:items-center justify-between gap-2">
-                  <div className="flex items-center gap-3 min-w-0">
-                    <span className="font-mono-metric text-xs font-semibold px-2.5 py-1 rounded-lg bg-indigo-50 text-indigo-700 shrink-0">
-                      {task.deadlineDate ? dateLabel(task.deadlineDate) : task.deadline || 'Unscheduled'}
-                    </span>
-                    <div className="min-w-0">
-                      <p className="text-xs font-semibold text-slate-900 truncate">{task.taskDescription}</p>
-                      <p className="text-[11px] text-slate-500">
-                        {task.assignedTo} · <Link to={`/meeting/${task.meetingId}`} className="text-indigo-600 hover:underline">{task.meetingTitle}</Link>
-                      </p>
-                    </div>
-                  </div>
-                  <div className="flex items-center gap-2 shrink-0">
-                    <PriorityBadge priority={task.priority} />
-                    <span className="text-xs font-medium text-slate-600">{task.status}</span>
-                  </div>
-                </div>
-              ))}
-          </div>
-        </Card>
-      ) : (
-        <Card className="divide-y divide-slate-100">
-          {items.map((task) => (
-            <div key={task.id} className="p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3 hover:bg-slate-50/50">
-              <div className="flex items-start gap-3 min-w-0 flex-1">
-                <button
-                  type="button"
-                  disabled={!canEdit}
-                  onClick={() => updateStatus(task, task.status === 'Completed' ? 'Pending' : 'Completed')}
-                  aria-label="Toggle task completion"
-                  className={`mt-0.5 w-5 h-5 rounded-md border flex items-center justify-center shrink-0 cursor-pointer ${
-                    task.status === 'Completed'
-                      ? 'bg-emerald-600 border-emerald-600 text-white'
-                      : 'border-slate-300 bg-white text-transparent hover:border-indigo-500'
-                  }`}
-                >
-                  <Check size={12} />
-                </button>
-                <div className="min-w-0 flex-1">
-                  <p className={`text-sm font-semibold ${task.status === 'Completed' ? 'line-through text-slate-400' : 'text-slate-900'}`}>
-                    {task.taskDescription}
-                  </p>
-                  <div className="flex flex-wrap items-center gap-3 text-xs text-slate-500 mt-1">
-                    <span className="inline-flex items-center gap-1"><Users size={12} /> {task.assignedTo}</span>
-                    <span className="inline-flex items-center gap-1"><Clock3 size={12} /> {task.deadline}</span>
-                    <Link to={`/meeting/${task.meetingId}`} className="inline-flex items-center gap-1 text-indigo-600 hover:underline">
-                      {task.meetingTitle} <ArrowRight size={11} />
-                    </Link>
-                  </div>
-                </div>
-              </div>
-
-              <div className="flex items-center gap-2 shrink-0">
-                <PriorityBadge priority={task.priority} />
-                {canEdit && (
-                  <>
-                    <select
-                      aria-label="Task status"
-                      value={task.status}
-                      onChange={(e) => updateStatus(task, e.target.value)}
-                      className="h-8 rounded-lg border border-slate-200 bg-white px-2 text-xs text-slate-700"
-                    >
-                      {STATUSES.map((s) => <option key={s}>{s}</option>)}
-                    </select>
-                    <button type="button" onClick={() => setEditing(task)} aria-label="Edit task" className="p-1.5 rounded-lg text-slate-400 hover:text-indigo-600 hover:bg-indigo-50 cursor-pointer">
-                      <Settings size={15} />
-                    </button>
-                    <button type="button" onClick={() => setDeleteTarget(task)} aria-label="Delete task" className="p-1.5 rounded-lg text-slate-400 hover:text-rose-600 hover:bg-rose-50 cursor-pointer">
-                      <Trash2 size={15} />
-                    </button>
-                  </>
-                )}
-              </div>
-            </div>
-          ))}
         </Card>
       )}
 
-      {editing && (
-        <Modal title="Edit action item" onClose={() => setEditing(null)}>
-          <form className="space-y-4" onSubmit={saveEdit}>
-            <FormField label="Task">
-              <input name="taskDescription" defaultValue={editing.taskDescription} required className={inputClassName} />
-            </FormField>
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-              <FormField label="Assigned to">
-                <input name="assignedTo" defaultValue={editing.assignedTo} className={inputClassName} />
-              </FormField>
-              <FormField label="Priority">
-                <input name="priority" defaultValue={editing.priority} className={inputClassName} />
-              </FormField>
-            </div>
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-              <FormField label="Deadline">
-                <input name="deadline" defaultValue={editing.deadline} className={inputClassName} />
-              </FormField>
-              <FormField label="Status">
-                <select name="status" defaultValue={editing.status} className={inputClassName}>
-                  {STATUSES.map((s) => <option key={s}>{s}</option>)}
-                </select>
-              </FormField>
-            </div>
-            <div className="flex justify-end gap-2">
-              <Button variant="secondary" onClick={() => setEditing(null)}>Cancel</Button>
-              <Button type="submit" loading={busy}>Save changes</Button>
-            </div>
-          </form>
-        </Modal>
-      )}
+      <TaskDetailDrawer
+        task={activeTask}
+        members={members}
+        canEdit={canEdit}
+        busy={busy}
+        onClose={() => setActiveTask(null)}
+        onSave={saveDrawerTask}
+        onDelete={(task) => setDeleteTarget(task)}
+      />
 
-      {creating && (
-        <Modal title="Add an action item" onClose={() => setCreating(false)}>
+      {creatingOpts && (
+        <Modal title="Create task" onClose={() => setCreatingOpts(null)}>
           <form className="space-y-4" onSubmit={createItem}>
-            <FormField label="Meeting">
-              <select name="meetingId" required defaultValue="" className={inputClassName}>
+            <FormField label="Source meeting">
+              <select name="meetingId" required defaultValue={filters.meetingId || ''} className={inputClassName}>
                 <option value="" disabled>Choose a meeting</option>
                 {meetings.map((m) => <option key={m.id} value={m.id}>{m.title}</option>)}
               </select>
             </FormField>
-            <FormField label="Task">
-              <input name="taskDescription" required maxLength={1000} placeholder="What needs to get done?" className={inputClassName} />
+            <FormField label="Task title">
+              <input name="title" required maxLength={240} placeholder="Concise task title" className={inputClassName} />
+            </FormField>
+            <FormField label="Description" optional>
+              <textarea name="taskDescription" rows={2} maxLength={1000} placeholder="Additional context or acceptance criteria..." className={inputClassName} />
             </FormField>
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-              <FormField label="Assigned to" optional>
-                <input name="assignedTo" placeholder="Not specified" className={inputClassName} />
+              <FormField label="Status">
+                <select name="status" defaultValue={creatingOpts.status || 'backlog'} className={inputClassName}>
+                  {KANBAN_COLUMNS.map((c) => <option key={c.key} value={c.key}>{c.label}</option>)}
+                </select>
               </FormField>
               <FormField label="Priority" optional>
-                <input name="priority" placeholder="Low / Medium / High" className={inputClassName} />
+                <select name="priority" defaultValue="Not specified" className={inputClassName}>
+                  <option value="Not specified">Not specified</option>
+                  <option value="Low">Low</option>
+                  <option value="Medium">Medium</option>
+                  <option value="High">High</option>
+                  <option value="Urgent">Urgent</option>
+                </select>
               </FormField>
             </div>
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-              <FormField label="Deadline" optional>
-                <input name="deadline" placeholder="e.g. Friday" className={inputClassName} />
+              <FormField label="Assignee" optional>
+                <input
+                  name="assignedTo"
+                  list="create-assignee-list"
+                  placeholder="Unassigned"
+                  maxLength={120}
+                  className={inputClassName}
+                />
+                <datalist id="create-assignee-list">
+                  {members.map((m) => <option key={m.id} value={m.name} />)}
+                </datalist>
               </FormField>
-              <FormField label="Deadline date" optional>
-                <input name="deadlineDate" type="date" className={inputClassName} />
+              <FormField label="Due date" optional>
+                <input
+                  name="deadlineDate"
+                  type="date"
+                  defaultValue={creatingOpts.deadlineDate || ''}
+                  className={inputClassName}
+                />
               </FormField>
             </div>
             <div className="flex justify-end gap-2">
-              <Button variant="secondary" onClick={() => setCreating(false)}>Cancel</Button>
-              <Button type="submit" loading={busy}><Plus size={14} /> Add task</Button>
+              <Button variant="secondary" onClick={() => setCreatingOpts(null)}>Cancel</Button>
+              <Button type="submit" loading={busy}><Plus size={14} /> Create task</Button>
             </div>
           </form>
         </Modal>
@@ -474,8 +534,8 @@ export function TasksPage({ initialView = 'list' }) {
 
       <ConfirmDialog
         open={Boolean(deleteTarget)}
-        title="Delete action item?"
-        description={`Delete "${deleteTarget?.taskDescription}"?`}
+        title="Delete task?"
+        description={`Delete "${deleteTarget ? taskTitle(deleteTarget) : ''}"? This cannot be undone.`}
         confirmLabel="Delete task"
         loading={busy}
         onConfirm={confirmDelete}

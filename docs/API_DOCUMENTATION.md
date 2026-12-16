@@ -23,8 +23,11 @@ Authentication: `Authorization: Bearer <JWT>` and optional `x-workspace-id: <UUI
 - `GET /api/meetings/:id` — Returns `{ meeting, participants, transcript, summary, actionItems, speakers, segments, speakerParticipation, jobs }`
 - `PUT /api/meetings/:id`, `DELETE /api/meetings/:id`
 - `POST /api/meetings/:id/upload` — Multipart upload (`.wav`, `.mp3`, `.mp4`, `.m4a`, `.webm`, `.ogg`, `.flac`, `.aac`, magic-byte verified)
-- `POST /api/meetings/:id/transcribe` — `{ qualityMode?: 'fast'|'balanced'|'high_accuracy', model?, language?, engine?, diarize?, expectedSpeakers?, wordTimestamps? }` -> `202` queued/streaming job
-- `POST /api/meetings/:id/diarize` — `{ expectedSpeakers? }` -> `202` independent speaker diarization / retry job without re-running Whisper
+- `POST /api/meetings/:id/transcribe` — `{ qualityMode?: 'fast'|'balanced'|'high_accuracy', model?, language?, engine?, diarize?, speakerMode?: 'auto'|'single'|'multi', expectedSpeakers?, minSpeakers?, maxSpeakers?, wordTimestamps? }` -> `202` queued/streaming job
+- `POST /api/meetings/:id/diarize` — `{ speakerMode?: 'auto'|'single'|'multi', expectedSpeakers?, minSpeakers?, maxSpeakers? }` -> `202` independent speaker diarization / retry job without re-running Whisper
+- `POST /api/meetings/:id/speakers/merge` — `{ targetSpeakerId, sourceSpeakerIds }` -> merges speakers across segments, transcript & RAG index
+- `GET /api/meetings/:id/action-items/suggestions` — List unapproved AI suggestions & drafts for meeting
+- `POST /api/meetings/:id/action-items/drafts` — Idempotently convert AI suggestions to editable drafts without publishing to Kanban
 - `POST /api/meetings/:id/summarize` — `202` queued/inline job
 - `POST /api/meetings/:id/reindex` — Rebuild ChromaDB index for meeting
 - `GET /api/meetings/:id/media` — Authenticated media streaming (`Accept-Ranges: bytes`)
@@ -42,8 +45,12 @@ Authentication: `Authorization: Bearer <JWT>` and optional `x-workspace-id: <UUI
 - `POST /api/jobs/:jobId/cancel` — Cooperative cancellation (`Member+`)
 - `POST /api/jobs/:jobId/retry` — Re-queue failed/cancelled job (`Member+`)
 
-## 5. Action Items & Assistant (`/api/action-items`, `/api/assistant`)
-- `GET /api/action-items`, `POST /api/action-items`, `PUT /api/action-items/:id`, `DELETE /api/action-items/:id`, `GET /api/action-items/export`
+## 5. Action Items, Draft Approval, Kanban & Assistant (`/api/action-items`, `/api/assistant`)
+- `GET /api/action-items` — Returns strictly `approval_status = 'approved'` tasks (`?status=backlog|doing|review|done&priority=&assignee=&meetingId=&due=overdue|today|upcoming|unscheduled&search=`)
+- `POST /api/action-items/approve` — Transactional approval & Backlog publication (`{ meetingId?, items }`)
+- `PATCH /api/action-items/:id/move` — Persist Kanban column (`backlog|doing|review|done`), `position`, and `completed_at`
+- `PUT /api/action-items/:id/draft`, `DELETE /api/action-items/:id/draft` — Edit or discard unapproved drafts cleanly
+- `POST /api/action-items`, `PUT /api/action-items/:id`, `DELETE /api/action-items/:id`, `GET /api/action-items/export`
 - `GET /api/assistant/conversations`, `GET /api/assistant/conversations/:id`, `POST /api/assistant/chat`
 
 ## 6. Evaluations & Datasets (`/api/evaluations`, `/api/datasets`)

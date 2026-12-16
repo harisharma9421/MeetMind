@@ -36,6 +36,17 @@ function bullets(doc, items) {
   });
 }
 
+const STATUS_DISPLAY = {
+  backlog: 'Backlog',
+  doing: 'Doing',
+  review: 'Review',
+  done: 'Done',
+};
+
+function displayStatus(status) {
+  return STATUS_DISPLAY[String(status || '').toLowerCase()] || status || 'Backlog';
+}
+
 export function buildReportPdf(report, output) {
   const doc = new PDFDocument({ margin: 54, size: 'A4' });
   doc.pipe(output);
@@ -85,7 +96,7 @@ export function buildReportPdf(report, output) {
       ensureSpace(doc, 48);
       doc.fontSize(11).fillColor('#0f172a').text(`${index + 1}. ${item.taskDescription}`);
       doc.fontSize(10).fillColor('#475569').text(
-        `Assigned to: ${item.assignedTo}    Deadline: ${item.deadline}    Priority: ${item.priority}    Status: ${item.status}`,
+        `Assigned to: ${item.assignedTo}    Deadline: ${item.deadline}    Priority: ${item.priority}    Status: ${displayStatus(item.status)}`,
       );
       doc.moveDown(0.4);
     });
@@ -104,7 +115,7 @@ export function buildActionItemCsv(items) {
       item.deadline,
       item.deadlineDate || '',
       item.priority,
-      item.status,
+      displayStatus(item.status),
       item.meetingTitle || '',
       item.meetingDate || '',
       item.aiGenerated ? 'Yes' : 'No',

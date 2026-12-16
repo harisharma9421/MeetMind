@@ -59,11 +59,33 @@ export function RecorderPage() {
   const [whisperModel, setWhisperModel] = useState('');
   const [language, setLanguage] = useState('');
   const [diarize, setDiarize] = useState(true);
+  const [speakerMode, setSpeakerMode] = useState('auto');
   const [expectedSpeakers, setExpectedSpeakers] = useState('');
+  const [minSpeakers, setMinSpeakers] = useState('');
+  const [maxSpeakers, setMaxSpeakers] = useState('');
 
   function selectQualityMode(nextMode) {
     setQualityMode(nextMode);
-    setDiarize(nextMode !== 'fast');
+    if (speakerMode !== 'single') {
+      setDiarize(nextMode !== 'fast');
+    }
+  }
+
+  function selectSpeakerMode(nextMode) {
+    setSpeakerMode(nextMode);
+    if (nextMode === 'single') {
+      setDiarize(true);
+      setExpectedSpeakers('1');
+      setMinSpeakers('');
+      setMaxSpeakers('');
+    } else if (nextMode === 'auto') {
+      setExpectedSpeakers('');
+      setMinSpeakers('');
+      setMaxSpeakers('');
+    } else {
+      setDiarize(true);
+      if (expectedSpeakers === '1') setExpectedSpeakers('');
+    }
   }
 
   // Browser MediaRecorder state
@@ -221,7 +243,10 @@ export function RecorderPage() {
             model: whisperModel || undefined,
             language: language || undefined,
             diarize,
-            expectedSpeakers: expectedSpeakers ? Number(expectedSpeakers) : undefined,
+            speakerMode,
+            expectedSpeakers: speakerMode === 'single' ? 1 : (expectedSpeakers ? Number(expectedSpeakers) : undefined),
+            minSpeakers: speakerMode === 'multi' && minSpeakers ? Number(minSpeakers) : undefined,
+            maxSpeakers: speakerMode === 'multi' && maxSpeakers ? Number(maxSpeakers) : undefined,
           };
           let transcribed = false;
           let lastErr = null;
@@ -461,23 +486,58 @@ export function RecorderPage() {
                     <option value="de">German (de)</option>
                   </select>
                 </FormField>
-                <div className="space-y-2 pt-1">
+                <div className="space-y-2.5 pt-1">
                   <label className="flex items-center gap-2 text-xs text-slate-700 cursor-pointer">
                     <input type="checkbox" checked={diarize} onChange={(e) => setDiarize(e.target.checked)} className="h-4 w-4 rounded border-slate-300 text-indigo-600" />
                     <span>Identify speakers after transcript is ready</span>
                   </label>
                   {diarize && (
-                    <FormField label="Expected speakers" optional>
-                      <input
-                        type="number"
-                        min={1}
-                        max={20}
-                        placeholder="Auto"
-                        value={expectedSpeakers}
-                        onChange={(e) => setExpectedSpeakers(e.target.value)}
-                        className={inputClassName}
-                      />
-                    </FormField>
+                    <div className="space-y-2">
+                      <FormField label="Speaker count mode">
+                        <select value={speakerMode} onChange={(e) => selectSpeakerMode(e.target.value)} className={inputClassName}>
+                          <option value="auto">Automatic detection (default)</option>
+                          <option value="single">Single speaker (Speaker 1 only · fastest)</option>
+                          <option value="multi">Multiple speakers (specify exact or range)</option>
+                        </select>
+                      </FormField>
+                      {speakerMode === 'multi' && (
+                        <div className="grid grid-cols-3 gap-2">
+                          <FormField label="Exact" optional>
+                            <input
+                              type="number"
+                              min={2}
+                              max={20}
+                              placeholder="Any"
+                              value={expectedSpeakers}
+                              onChange={(e) => setExpectedSpeakers(e.target.value)}
+                              className={inputClassName}
+                            />
+                          </FormField>
+                          <FormField label="Min" optional>
+                            <input
+                              type="number"
+                              min={2}
+                              max={20}
+                              placeholder="2"
+                              value={minSpeakers}
+                              onChange={(e) => setMinSpeakers(e.target.value)}
+                              className={inputClassName}
+                            />
+                          </FormField>
+                          <FormField label="Max" optional>
+                            <input
+                              type="number"
+                              min={2}
+                              max={20}
+                              placeholder="5"
+                              value={maxSpeakers}
+                              onChange={(e) => setMaxSpeakers(e.target.value)}
+                              className={inputClassName}
+                            />
+                          </FormField>
+                        </div>
+                      )}
+                    </div>
                   )}
                 </div>
               </div>

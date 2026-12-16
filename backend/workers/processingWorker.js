@@ -264,7 +264,10 @@ export async function executeJobRecord(job, attemptsMade = 0) {
           idempotencyKey: `diarization:${meetingId}:${job.id}`,
           payload: {
             options: {
+              speakerMode: opts.speakerMode || 'auto',
               expectedSpeakers: opts.expectedSpeakers,
+              minSpeakers: opts.minSpeakers,
+              maxSpeakers: opts.maxSpeakers,
             },
           },
         }).catch((err) => {
@@ -315,7 +318,10 @@ export async function executeJobRecord(job, attemptsMade = 0) {
 
       const filePath = resolveStoredFile(meeting.audio_url);
       const diarization = await aiClient.diarizeFile(filePath, meeting.original_filename, {
+        speakerMode: payload.options?.speakerMode || 'auto',
         expectedSpeakers: payload.options?.expectedSpeakers,
+        minSpeakers: payload.options?.minSpeakers,
+        maxSpeakers: payload.options?.maxSpeakers,
       });
 
       if (await isCancelled(job.id)) {

@@ -11,6 +11,8 @@ import {
   Edit3,
   FileAudio,
   FileText,
+  GitMerge,
+  ListTodo,
   LoaderCircle,
   MessageSquare,
   Mic2,
@@ -40,6 +42,8 @@ import { ConfirmDialog } from '../components/ui/ConfirmDialog';
 import { FormField, inputClassName } from '../components/ui/FormField';
 import { TableSkeleton } from '../components/ui/Skeleton';
 import { useToast } from '../components/ui/Toast';
+import { TaskReviewModal } from '../components/tasks/TaskReviewModal';
+import { displayAssignee, displayDeadline, statusLabel, taskTitle } from '../utils/tasks';
 
 function formatTimestamp(seconds) {
   const s = Math.max(0, Math.floor(Number(seconds) || 0));
@@ -51,7 +55,7 @@ function formatTimestamp(seconds) {
 export function MeetingDetailPage() {
   const { id } = useParams();
   const navigate = useNavigate();
-  const { projects, canEdit } = useWorkspace();
+  const { activeWorkspaceId, projects, canEdit } = useWorkspace();
   const toast = useToast();
 
   const [payload, setPayload] = useState(null);
@@ -68,6 +72,13 @@ export function MeetingDetailPage() {
   const [segmentDraft, setSegmentDraft] = useState('');
   const [renamingSpeakerId, setRenamingSpeakerId] = useState(null);
   const [speakerNameDraft, setSpeakerNameDraft] = useState('');
+  const [mergingSpeakers, setMergingSpeakers] = useState(false);
+  const [mergeTargetId, setMergeTargetId] = useState('');
+  const [mergeSourceIds, setMergeSourceIds] = useState(new Set());
+  const [diarizeMode, setDiarizeMode] = useState('auto');
+  const [reviewModalOpen, setReviewModalOpen] = useState(false);
+  const [reviewDrafts, setReviewDrafts] = useState([]);
+  const [workspaceMembers, setWorkspaceMembers] = useState([]);
 
   const [summaryDraft, setSummaryDraft] = useState(null);
   const [editingSummary, setEditingSummary] = useState(false);
@@ -95,16 +106,18 @@ export function MeetingDetailPage() {
 
   const load = useCallback(async () => {
     try {
-      const [meetingRes, commentsRes, sharesRes] = await Promise.all([
+      const [meetingRes, commentsRes, sharesRes, membersRes] = await Promise.all([
         api.get(`/meetings/${id}`),
         api.get(`/meetings/${id}/comments`).catch(() => ({ data: { comments: [] } })),
         api.get(`/meetings/${id}/shares`).catch(() => ({ data: { shares: [] } })),
+        activeWorkspaceId ? api.get(`/workspaces/${activeWorkspaceId}/members`).catch(() => ({ data: { members: [] } })) : Promise.resolve({ data: { members: [] } }),
       ]);
       setPayload(meetingRes.data);
       setTranscript(meetingRes.data.transcript?.transcriptText || '');
       setSummaryDraft(meetingRes.data.summary);
       setComments(commentsRes.data.comments || []);
       setShares(sharesRes.data.shares || []);
+      setWorkspaceMembers(membersRes.data.members || []);
       setError('');
     } catch (err) {
       setError(messageOf(err));
@@ -339,6 +352,123 @@ export function MeetingDetailPage() {
       await api.put(`/meetings/${id}/segments/${segmentId}`, { text: segmentDraft });
       setEditingSegmentId(null);
       toast?.success('Segment updated.');
+      await load();
+    } catch (err) {
+      toast?.error(messageOf(err));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function reassignSegmentSpeaker(segmentId, nextSpeakerId) {
+    setBusy(true);
+    try {
+      await api.put(`/meetings/${id}/segments/${segmentId}`, { speakerId: nextSpeakerId || null });
+      toast?.success('Segment speaker updated.');
+      await load();
+    } catch (err) {
+      toast?.error(messageOf(err));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function runDiarizeWithMode(modeValue) {
+    setBusy(true);
+    try {
+      const body = modeValue === 'single'
+        ? { speakerMode: 'single', expectedSpeakers: 1 }
+        : modeValue === 'exact2'
+          ? { speakerMode: 'multi', expectedSpeakers: 2 }
+          : { speakerMode: 'auto' };
+      await api.post(`/meetings/${id}/diarize`, body);
+      toast?.success('Speaker identification queued.');
+      await load();
+    } catch (err) {
+      toast?.error(messageOf(err));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  function openMergeModal() {
+    if ((payload?.speakers || []).length < 2) return;
+    const firstId = payload.speakers[0].id;
+    setMergeTargetId(firstId);
+    setMergeSourceIds(new Set(payload.speakers.slice(1).map((s) => s.id)));
+    setMergingSpeakers(true);
+  }
+
+  async function submitMergeSpeakers(e) {
+    e.preventDefault();
+    if (!mergeTargetId || mergeSourceIds.size === 0) return;
+    setBusy(true);
+    try {
+      const { data } = await api.post(`/meetings/${id}/speakers/merge`, {
+        targetSpeakerId: mergeTargetId,
+        sourceSpeakerIds: Array.from(mergeSourceIds),
+      });
+      setMergingSpeakers(false);
+      toast?.success(data.message || 'Speakers merged.');
+      await load();
+    } catch (err) {
+      toast?.error(messageOf(err));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function openTaskReviewModal() {
+    setBusy(true);
+    try {
+      const { data } = await api.post(`/meetings/${id}/action-items/drafts`);
+      setReviewDrafts(data.drafts || []);
+      setReviewModalOpen(true);
+    } catch (err) {
+      toast?.error(messageOf(err));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function saveReviewedDrafts(draftPayload) {
+    setBusy(true);
+    try {
+      await Promise.all(
+        draftPayload.map((d) => api.put(`/action-items/${d.id}/draft`, d)),
+      );
+      toast?.success('Drafts saved cleanly (not published to Kanban yet).');
+      await load();
+    } catch (err) {
+      toast?.error(messageOf(err));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function discardReviewedDraft(draftId) {
+    setBusy(true);
+    try {
+      await api.delete(`/action-items/${draftId}/draft`);
+      toast?.info('Draft discarded.');
+      await load();
+    } catch (err) {
+      toast?.error(messageOf(err));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function approveAndPublishTasks(selectedPayload) {
+    setBusy(true);
+    try {
+      const { data } = await api.post('/action-items/approve', {
+        meetingId: id,
+        items: selectedPayload,
+      });
+      setReviewModalOpen(false);
+      toast?.success(data.message || 'Tasks published to Backlog.');
+      setActiveTab('tasks');
       await load();
     } catch (err) {
       toast?.error(messageOf(err));
@@ -753,7 +883,43 @@ export function MeetingDetailPage() {
           {/* Speaker Management & Participation Panel */}
           {speakers.length > 0 && (
             <Card>
-              <CardHeader title="Speakers & participation" subtitle={`${speakers.length} detected speakers · click rename to assign real participant names`} />
+              <CardHeader
+                title="Speakers & participation"
+                subtitle={`${speakers.length} detected speaker${speakers.length === 1 ? '' : 's'} · rename, merge, or re-run diarization`}
+                action={
+                  canEdit && (
+                    <div className="flex items-center gap-1.5 flex-wrap">
+                      {speakers.length > 1 && (
+                        <Button variant="secondary" size="sm" disabled={busy || processing} onClick={openMergeModal}>
+                          <GitMerge size={13} /> Merge speakers
+                        </Button>
+                      )}
+                      {meeting.audioUrl && (
+                        <div className="inline-flex items-center gap-1">
+                          <select
+                            aria-label="Speaker detection mode"
+                            value={diarizeMode}
+                            onChange={(e) => setDiarizeMode(e.target.value)}
+                            className="h-8 rounded-lg border border-slate-200 bg-white px-2 text-[11px] text-slate-700"
+                          >
+                            <option value="auto">Auto speakers</option>
+                            <option value="single">Single speaker (1)</option>
+                            <option value="exact2">2 speakers</option>
+                          </select>
+                          <Button
+                            variant="secondary"
+                            size="sm"
+                            disabled={busy || processing}
+                            onClick={() => runDiarizeWithMode(diarizeMode)}
+                          >
+                            Re-run
+                          </Button>
+                        </div>
+                      )}
+                    </div>
+                  )
+                }
+              />
               <div className="p-4 space-y-2.5">
                 {speakers.map((spk) => {
                   const stats = participation.find((p) => p.speakerId === spk.id);
@@ -945,11 +1111,28 @@ export function MeetingDetailPage() {
                                     >
                                       {formatTimestamp(seg.startTime)} – {formatTimestamp(seg.endTime)}
                                     </button>
-                                    {seg.speakerLabel && (
+                                    {seg.speakerLabel && !canEdit && (
                                       <span className="inline-flex items-center gap-1 font-semibold text-slate-800">
                                         <span className="w-2 h-2 rounded-full" style={{ backgroundColor: seg.speakerColor || '#6366f1' }} />
                                         {seg.speakerLabel}
                                       </span>
+                                    )}
+                                    {canEdit && speakers.length > 0 && (
+                                      <div className="inline-flex items-center gap-1.5">
+                                        <span className="w-2 h-2 rounded-full shrink-0" style={{ backgroundColor: seg.speakerColor || '#6366f1' }} />
+                                        <select
+                                          aria-label="Assign segment speaker"
+                                          value={seg.speakerId || ''}
+                                          disabled={busy}
+                                          onChange={(e) => reassignSegmentSpeaker(seg.id, e.target.value)}
+                                          className="h-6 rounded border border-slate-200 bg-white px-1.5 text-[11px] font-semibold text-slate-700"
+                                        >
+                                          <option value="">Unassigned</option>
+                                          {speakers.map((spk) => (
+                                            <option key={spk.id} value={spk.id}>{spk.displayName}</option>
+                                          ))}
+                                        </select>
+                                      </div>
                                     )}
                                   </div>
                                   {canEdit && editingSegmentId !== seg.id && (
@@ -1161,21 +1344,32 @@ export function MeetingDetailPage() {
                           </ul>
                         </div>
                       )}
-                      <div className="pt-3 border-t border-slate-100 flex items-center justify-between text-[11px] text-slate-400">
+                      <div className="pt-3 border-t border-slate-100 flex flex-wrap items-center justify-between gap-2 text-[11px] text-slate-400">
                         <span className="flex items-center gap-1">
                           <Sparkles size={12} className="text-indigo-500" />
                           {summary.userEdited ? 'Reviewed & edited' : 'AI-generated · verify details'}
                         </span>
-                        {canEdit && (
-                          <button
-                            type="button"
-                            disabled={busy || processing}
-                            onClick={() => runAction('summarize', 'Regenerating summary...')}
-                            className="text-indigo-600 font-semibold hover:underline cursor-pointer"
-                          >
-                            Regenerate
-                          </button>
-                        )}
+                        <div className="flex items-center gap-2.5">
+                          {canEdit && (payload.suggestedItems?.length || 0) > 0 && (
+                            <Button
+                              size="sm"
+                              disabled={busy}
+                              onClick={openTaskReviewModal}
+                            >
+                              <ListTodo size={13} /> Create Tasks ({payload.suggestedItems.length})
+                            </Button>
+                          )}
+                          {canEdit && (
+                            <button
+                              type="button"
+                              disabled={busy || processing}
+                              onClick={() => runAction('summarize', 'Regenerating summary...')}
+                              className="text-indigo-600 font-semibold hover:underline cursor-pointer"
+                            >
+                              Regenerate
+                            </button>
+                          )}
+                        </div>
                       </div>
                     </div>
                   )
@@ -1217,28 +1411,59 @@ export function MeetingDetailPage() {
               )}
 
               {activeTab === 'tasks' && (
-                payload.actionItems?.length ? (
-                  <div className="space-y-2.5">
-                    {payload.actionItems.map((task) => (
-                      <div key={task.id} className="rounded-xl border border-slate-200 p-3 space-y-1.5">
-                        <div className="flex items-start justify-between gap-2">
-                          <p className="text-xs font-semibold text-slate-900">{task.taskDescription}</p>
-                          <PriorityBadge priority={task.priority} />
-                        </div>
-                        <div className="flex items-center gap-3 text-[11px] text-slate-500 flex-wrap">
-                          <span className="inline-flex items-center gap-1"><Users size={11} /> {task.assignedTo}</span>
-                          <span className="inline-flex items-center gap-1"><Clock3 size={11} /> {task.deadline}</span>
-                          <span className="ml-auto font-semibold text-slate-700">{task.status}</span>
-                        </div>
+                <div className="space-y-3">
+                  {canEdit && (payload.suggestedItems?.length || 0) > 0 && (
+                    <div className="rounded-xl border border-indigo-200 bg-indigo-50/70 p-3 flex flex-wrap items-center justify-between gap-2.5">
+                      <div className="text-xs">
+                        <strong className="text-indigo-950 block">
+                          {payload.suggestedItems.length} AI action item{payload.suggestedItems.length === 1 ? '' : 's'} detected
+                        </strong>
+                        <span className="text-indigo-700 text-[11px]">
+                          Review, edit owners &amp; due dates before adding to Kanban.
+                        </span>
                       </div>
-                    ))}
-                    <Link to="/tasks" className="inline-flex items-center gap-1 text-xs font-semibold text-indigo-600 hover:underline pt-2">
-                      Manage all tasks <ArrowRight size={13} />
-                    </Link>
-                  </div>
-                ) : (
-                  <EmptyState icon={CheckCheck} title="No action items yet" description="Extracted tasks will appear after summary generation." />
-                )
+                      <Button size="sm" disabled={busy} onClick={openTaskReviewModal}>
+                        <ListTodo size={13} /> Create Tasks ({payload.suggestedItems.length})
+                      </Button>
+                    </div>
+                  )}
+
+                  {payload.actionItems?.length ? (
+                    <div className="space-y-2.5">
+                      {payload.actionItems.map((task) => (
+                        <div key={task.id} className="rounded-xl border border-slate-200 p-3 space-y-1.5">
+                          <div className="flex items-start justify-between gap-2">
+                            <p className="text-xs font-semibold text-slate-900">{taskTitle(task)}</p>
+                            <PriorityBadge priority={task.priority} />
+                          </div>
+                          <div className="flex items-center gap-3 text-[11px] text-slate-500 flex-wrap">
+                            <span className="inline-flex items-center gap-1"><Users size={11} /> {displayAssignee(task)}</span>
+                            <span className="inline-flex items-center gap-1"><Clock3 size={11} /> {displayDeadline(task)}</span>
+                            <span className="ml-auto font-semibold text-slate-700">{statusLabel(task.status)}</span>
+                          </div>
+                        </div>
+                      ))}
+                      <div className="flex items-center gap-4 pt-2">
+                        <Link to="/kanban" className="inline-flex items-center gap-1 text-xs font-semibold text-indigo-600 hover:underline">
+                          Open Kanban board <ArrowRight size={13} />
+                        </Link>
+                        <Link to="/tasks" className="inline-flex items-center gap-1 text-xs font-semibold text-slate-600 hover:underline">
+                          All action items <ArrowRight size={13} />
+                        </Link>
+                      </div>
+                    </div>
+                  ) : (
+                    <EmptyState
+                      icon={CheckCheck}
+                      title="No published tasks yet"
+                      description={
+                        (payload.suggestedItems?.length || 0) > 0
+                          ? 'Review and approve the detected AI suggestions above to publish them to Kanban.'
+                          : 'Generate a summary to extract action item suggestions, or create a task in Action Items.'
+                      }
+                    />
+                  )}
+                </div>
               )}
             </div>
           </Card>
@@ -1307,6 +1532,90 @@ export function MeetingDetailPage() {
         loading={busy}
         onConfirm={handleDelete}
         onCancel={() => setConfirmDelete(false)}
+      />
+
+      {mergingSpeakers && (
+        <Modal
+          title="Merge detected speakers"
+          subtitle="Consolidate over-split clusters into one speaker without retranscribing."
+          onClose={() => setMergingSpeakers(false)}
+        >
+          <form onSubmit={submitMergeSpeakers} className="space-y-4">
+            <FormField label="Keep as primary speaker">
+              <select
+                value={mergeTargetId}
+                onChange={(e) => {
+                  const nextTarget = e.target.value;
+                  setMergeTargetId(nextTarget);
+                  setMergeSourceIds((prev) => {
+                    const next = new Set(prev);
+                    next.delete(nextTarget);
+                    return next;
+                  });
+                }}
+                className={inputClassName}
+              >
+                {speakers.map((s) => (
+                  <option key={s.id} value={s.id}>{s.displayName}</option>
+                ))}
+              </select>
+            </FormField>
+
+            <div className="space-y-1.5">
+              <span className="block text-xs font-semibold text-slate-700">Speakers to merge into target</span>
+              <div className="space-y-1.5 rounded-xl border border-slate-200 p-2.5 bg-slate-50/50">
+                {speakers
+                  .filter((s) => s.id !== mergeTargetId)
+                  .map((s) => {
+                    const checked = mergeSourceIds.has(s.id);
+                    return (
+                      <label key={s.id} className="flex items-center gap-2 text-xs text-slate-800 cursor-pointer py-1">
+                        <input
+                          type="checkbox"
+                          checked={checked}
+                          onChange={() => {
+                            setMergeSourceIds((prev) => {
+                              const next = new Set(prev);
+                              if (next.has(s.id)) next.delete(s.id);
+                              else next.add(s.id);
+                              return next;
+                            });
+                          }}
+                          className="h-4 w-4 rounded border-slate-300 text-indigo-600"
+                        />
+                        <span className="w-2 h-2 rounded-full" style={{ backgroundColor: s.color || '#6366f1' }} />
+                        <span>{s.displayName}</span>
+                      </label>
+                    );
+                  })}
+              </div>
+            </div>
+
+            <div className="flex justify-end gap-2">
+              <Button variant="secondary" onClick={() => setMergingSpeakers(false)}>Cancel</Button>
+              <Button type="submit" loading={busy} disabled={mergeSourceIds.size === 0}>
+                <GitMerge size={14} /> Merge speakers
+              </Button>
+            </div>
+          </form>
+        </Modal>
+      )}
+
+      <TaskReviewModal
+        open={reviewModalOpen}
+        meetingTitle={meeting.title}
+        initialDrafts={reviewDrafts}
+        participants={payload.participants || []}
+        members={workspaceMembers}
+        busy={busy}
+        onClose={() => setReviewModalOpen(false)}
+        onSaveDrafts={saveReviewedDrafts}
+        onDiscardDraft={discardReviewedDraft}
+        onApproveSelected={approveAndPublishTasks}
+        onSeekTimestamp={(seconds) => {
+          setReviewModalOpen(false);
+          if (mediaBlobUrl) seekTo(seconds);
+        }}
       />
     </div>
   );

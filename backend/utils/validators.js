@@ -78,17 +78,40 @@ export function asStringList(value, maxItems = 30) {
     .slice(0, maxItems);
 }
 
-const TASK_STATUSES = new Set(['Pending', 'In Progress', 'Completed']);
+const STATUS_ALIASES = {
+  backlog: 'backlog',
+  pending: 'backlog',
+  doing: 'doing',
+  'in progress': 'doing',
+  in_progress: 'doing',
+  review: 'review',
+  done: 'done',
+  completed: 'done',
+};
+
+const APPROVAL_STATUSES = new Set(['suggested', 'draft', 'approved', 'rejected']);
 
 export function cleanStatus(value) {
-  const status = String(value ?? '').trim();
-  if (!TASK_STATUSES.has(status)) {
-    const error = new Error('Status must be Pending, In Progress, or Completed.');
+  const key = String(value ?? '').trim().toLowerCase();
+  const mapped = STATUS_ALIASES[key];
+  if (!mapped) {
+    const error = new Error('Status must be backlog, doing, review, or done.');
     error.status = 400;
     error.expose = true;
     throw error;
   }
-  return status;
+  return mapped;
+}
+
+export function cleanApprovalStatus(value) {
+  const key = String(value ?? '').trim().toLowerCase();
+  if (!APPROVAL_STATUSES.has(key)) {
+    const error = new Error('Approval status must be suggested, draft, approved, or rejected.');
+    error.status = 400;
+    error.expose = true;
+    throw error;
+  }
+  return key;
 }
 
 export function optionalDate(value) {

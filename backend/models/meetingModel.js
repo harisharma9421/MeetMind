@@ -1,3 +1,4 @@
+import { createHash } from 'crypto';
 import { query, withTransaction } from '../config/db.js';
 
 const MEETING_COLUMNS = `
@@ -68,7 +69,7 @@ export async function listMeetings(workspaceId, { search = '', projectId = null,
           FROM participants p WHERE p.meeting_id = m.id),
          '[]'::json
        ) AS participants,
-       (SELECT COUNT(*)::int FROM action_items a WHERE a.meeting_id = m.id) AS action_item_count,
+       (SELECT COUNT(*)::int FROM action_items a WHERE a.meeting_id = m.id AND a.approval_status = 'approved') AS action_item_count,
        EXISTS(SELECT 1 FROM summaries s WHERE s.meeting_id = m.id AND s.is_current = TRUE) AS has_summary
      FROM meetings m
      LEFT JOIN projects p_proj ON p_proj.id = m.project_id
@@ -129,7 +130,7 @@ export async function getSummary(meetingId) {
     `SELECT id, meeting_id, version, prompt_version, model_name, approval_status, approved_by, approved_at,
             short_summary, detailed_summary, executive_summary, discussion_points, decisions,
             problems, future_plans, key_takeaways, topics, chapters, open_questions, commitments,
-            follow_ups, agenda_coverage, ai_generated, user_edited, truncated, is_current,
+            follow_ups, agenda_coverage, suggested_action_items, ai_generated, user_edited, truncated, is_current,
             created_at, updated_at
      FROM summaries
      WHERE meeting_id = $1 AND is_current = TRUE`,
@@ -224,10 +225,63 @@ export async function saveTranscript(meetingId, transcriptText, editedByUser) {
   return result.rows[0];
 }
 
+function buildSuggestionKey(taskText) {
+  const normalized = String(taskText || '').trim().toLowerCase().replace(/\s+/g, ' ');
+  return createHash('sha256').update(normalized).digest('hex').slice(0, 32);
+}
+
+function findBestSupportingSegment(segments, taskText, assignedTo) {
+  if (!Array.isArray(segments) || !segments.length) return null;
+  const words = String(taskText || '')
+    .toLowerCase()
+    .split(/[^a-z0-9]+/)
+    .filter((w) => w.length >= 4);
+  const owner = assignedTo && assignedTo !== 'Not specified' ? assignedTo.toLowerCase() : '';
+  let best = null;
+  let bestScore = 0;
+
+  for (const seg of segments) {
+    const segText = String(seg.text || '').toLowerCase();
+    let score = 0;
+    for (const w of words) {
+      if (segText.includes(w)) score += 1;
+    }
+    if (owner && segText.includes(owner)) score += 1.5;
+    if (score > bestScore) {
+      bestScore = score;
+      best = seg;
+    }
+  }
+  return bestScore >= 1.5 ? best : null;
+}
+
 export async function saveAnalysis(meetingId, analysis, actionItems) {
   return withTransaction(async (client) => {
     const meetingRow = await client.query(`SELECT workspace_id FROM meetings WHERE id = $1`, [meetingId]);
     const workspaceId = meetingRow.rows[0]?.workspace_id || null;
+
+    const segRes = await client.query(
+      `SELECT id, start_ms, text FROM transcript_segments WHERE meeting_id = $1 ORDER BY segment_index ASC`,
+      [meetingId],
+    );
+    const segments = segRes.rows || [];
+
+    const enrichedSuggestions = (actionItems || []).map((item) => {
+      const suggestionKey = buildSuggestionKey(item.taskDescription);
+      const match = findBestSupportingSegment(segments, item.taskDescription, item.assignedTo);
+      return {
+        suggestionKey,
+        title: String(item.taskDescription || '').slice(0, 160),
+        taskDescription: item.taskDescription,
+        assignedTo: item.assignedTo || 'Not specified',
+        deadline: item.deadline || 'Not specified',
+        deadlineDate: item.deadlineDate || null,
+        priority: item.priority || 'Not specified',
+        evidenceSegmentIds: match ? [match.id] : [],
+        evidenceQuote: match ? match.text : null,
+        startMs: match ? match.start_ms : null,
+      };
+    });
 
     const verRes = await client.query(
       `SELECT COALESCE(MAX(version), 0)::int AS max_ver FROM summaries WHERE meeting_id = $1`,
@@ -245,18 +299,18 @@ export async function saveAnalysis(meetingId, analysis, actionItems) {
          meeting_id, version, prompt_version, model_name, approval_status,
          short_summary, detailed_summary, executive_summary, discussion_points, decisions,
          problems, future_plans, key_takeaways, topics, chapters, open_questions, commitments,
-         follow_ups, agenda_coverage, ai_generated, user_edited, truncated, is_current
+         follow_ups, agenda_coverage, suggested_action_items, ai_generated, user_edited, truncated, is_current
        )
        VALUES (
          $1, $2, $3, $4, 'pending_review',
          $5, $6, $7, $8::jsonb, $9::jsonb,
          $10::jsonb, $11::jsonb, $12::jsonb, $13::jsonb, $14::jsonb, $15::jsonb, $16::jsonb,
-         $17::jsonb, $18::jsonb, TRUE, FALSE, $19, TRUE
+         $17::jsonb, $18::jsonb, $19::jsonb, TRUE, FALSE, $20, TRUE
        )
        RETURNING id, meeting_id, version, prompt_version, model_name, approval_status,
                  short_summary, detailed_summary, executive_summary, discussion_points, decisions,
                  problems, future_plans, key_takeaways, topics, chapters, open_questions, commitments,
-                 follow_ups, agenda_coverage, ai_generated, user_edited, truncated, is_current,
+                 follow_ups, agenda_coverage, suggested_action_items, ai_generated, user_edited, truncated, is_current,
                  created_at, updated_at`,
       [
         meetingId,
@@ -277,36 +331,48 @@ export async function saveAnalysis(meetingId, analysis, actionItems) {
         JSON.stringify(analysis.commitments || []),
         JSON.stringify(analysis.followUps || []),
         JSON.stringify(analysis.agendaCoverage || []),
+        JSON.stringify(enrichedSuggestions),
         Boolean(analysis.truncated),
       ],
     );
 
+    // Replace only unreviewed AI suggestions; never overwrite or duplicate drafts, approved tasks, or rejected discards.
     await client.query(
-      `DELETE FROM action_items WHERE meeting_id = $1 AND ai_generated = TRUE AND approval_status = 'pending_review'`,
+      `DELETE FROM action_items WHERE meeting_id = $1 AND ai_generated = TRUE AND approval_status = 'suggested'`,
       [meetingId],
     );
 
-    const savedItems = [];
-    for (const item of actionItems) {
+    const savedSuggestions = [];
+    for (const item of enrichedSuggestions) {
       const inserted = await client.query(
         `INSERT INTO action_items (
-           meeting_id, workspace_id, task_description, assigned_to, deadline, deadline_date,
-           priority, status, ai_generated, approval_status
+           meeting_id, workspace_id, title, task_description, assigned_to, deadline, deadline_date,
+           priority, status, ai_generated, approval_status, suggestion_key,
+           evidence_segment_ids, evidence_quote, start_ms
          )
-         VALUES ($1, $2, $3, $4, $5, $6, $7, 'Pending', TRUE, 'pending_review')
-         RETURNING id, meeting_id, workspace_id, task_description, assigned_to, deadline, deadline_date,
-                   priority, status, ai_generated, approval_status, created_at, updated_at`,
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, 'backlog', TRUE, 'suggested', $9, $10::uuid[], $11, $12)
+         ON CONFLICT (meeting_id, suggestion_key) WHERE suggestion_key IS NOT NULL DO NOTHING
+         RETURNING id, meeting_id, workspace_id, title, task_description, assigned_to, deadline, deadline_date,
+                   priority, status, ai_generated, approval_status, suggestion_key,
+                   evidence_segment_ids, evidence_quote, start_ms, created_at, updated_at`,
         [
           meetingId,
           workspaceId,
+          item.title,
           item.taskDescription,
           item.assignedTo,
           item.deadline,
           item.deadlineDate,
           item.priority,
+          item.suggestionKey,
+          item.evidenceSegmentIds,
+          item.evidenceQuote,
+          item.startMs,
         ],
       );
-      savedItems.push(inserted.rows[0]);
+      if (inserted.rows[0]) {
+        savedSuggestions.push(inserted.rows[0]);
+      }
     }
 
     await client.query(
@@ -316,7 +382,7 @@ export async function saveAnalysis(meetingId, analysis, actionItems) {
       [meetingId],
     );
 
-    return { summary: summaryResult.rows[0], actionItems: savedItems };
+    return { summary: summaryResult.rows[0], actionItems: savedSuggestions };
   });
 }
 
@@ -630,10 +696,55 @@ export async function applySpeakerTurns(meetingId, turns = []) {
     }
 
     if (updatedCount > 0) {
+      await client.query(
+        `DELETE FROM speakers s
+         WHERE s.meeting_id = $1
+           AND NOT EXISTS (SELECT 1 FROM transcript_segments ts WHERE ts.speaker_id = s.id)`,
+        [meetingId],
+      );
       await syncFullTranscriptFromSegments(client, meetingId);
     }
 
     return { updatedCount, speakerCount: speakerByKey.size };
+  });
+}
+
+export async function mergeSpeakers(meetingId, { sourceSpeakerIds = [], targetSpeakerId }) {
+  return withTransaction(async (client) => {
+    const targetRes = await client.query(
+      `SELECT id, meeting_id, speaker_key, display_name, color
+       FROM speakers
+       WHERE id = $1 AND meeting_id = $2`,
+      [targetSpeakerId, meetingId],
+    );
+    if (!targetRes.rows[0]) return null;
+
+    const cleanSources = [...new Set(sourceSpeakerIds)].filter((id) => id && id !== targetSpeakerId);
+    if (!cleanSources.length) {
+      return { target: targetRes.rows[0], mergedCount: 0, reassignedSegments: 0 };
+    }
+
+    const updatedSegs = await client.query(
+      `UPDATE transcript_segments
+       SET speaker_id = $1, updated_at = NOW()
+       WHERE meeting_id = $2 AND speaker_id = ANY($3::uuid[])
+       RETURNING id`,
+      [targetSpeakerId, meetingId, cleanSources],
+    );
+
+    const deletedSpk = await client.query(
+      `DELETE FROM speakers
+       WHERE meeting_id = $1 AND id = ANY($2::uuid[])
+       RETURNING id`,
+      [meetingId, cleanSources],
+    );
+
+    await syncFullTranscriptFromSegments(client, meetingId);
+    return {
+      target: targetRes.rows[0],
+      mergedCount: deletedSpk.rowCount || 0,
+      reassignedSegments: updatedSegs.rowCount || 0,
+    };
   });
 }
 

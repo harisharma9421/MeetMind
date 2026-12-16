@@ -52,7 +52,10 @@ async def transcribe(
     quality_mode: str | None = Form(default=None),
     engine: str | None = Form(default=None),
     diarize: bool = Form(default=False),
+    speaker_mode: str | None = Form(default="auto"),
     expected_speakers: int | None = Form(default=None),
+    min_speakers: int | None = Form(default=None),
+    max_speakers: int | None = Form(default=None),
     word_timestamps: bool | None = Form(default=None),
     task: str | None = Form(default="transcribe"),
     _: None = Depends(verify_internal),
@@ -94,6 +97,9 @@ async def transcribe(
                 samples,
                 result["sampleRate"],
                 expected_speakers,
+                speaker_mode,
+                min_speakers,
+                max_speakers,
             )
             if diarization_meta["available"] and diarization_meta["turns"]:
                 segments = align_speakers_with_segments(segments, diarization_meta["turns"])
@@ -209,7 +215,10 @@ async def transcribe_stream(
 @router.post("/diarize")
 async def diarize_only(
     file: UploadFile = File(...),
+    speaker_mode: str | None = Form(default="auto"),
     expected_speakers: int | None = Form(default=None),
+    min_speakers: int | None = Form(default=None),
+    max_speakers: int | None = Form(default=None),
     _: None = Depends(verify_internal),
 ):
     contents = await file.read()
@@ -221,6 +230,9 @@ async def diarize_only(
             decoded.samples,
             decoded.sample_rate,
             expected_speakers,
+            speaker_mode,
+            min_speakers,
+            max_speakers,
         )
         return {
             "durationSeconds": round(decoded.duration_seconds, 3),

@@ -28,6 +28,10 @@ export async function dashboard(req, res) {
   res.json({
     totalMeetings: data.counts.total_meetings,
     totalActionItems: data.counts.total_action_items,
+    backlogTasks: data.counts.backlog_tasks,
+    doingTasks: data.counts.doing_tasks,
+    reviewTasks: data.counts.review_tasks,
+    doneTasks: data.counts.done_tasks,
     pendingTasks: data.counts.pending_tasks,
     inProgressTasks: data.counts.in_progress_tasks,
     completedTasks: data.counts.completed_tasks,

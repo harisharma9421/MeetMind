@@ -1,23 +1,21 @@
 # MeetMind 2.0 — Speaker Diarization Architecture
 
-## Separated Post-Transcription Workflow
+## Root Cause Resolution & Improved Pipeline (`ai-service/app/services/diarization_service.py`)
 
-Speaker diarization is intentionally decoupled from speech transcription:
+Previously, the acoustic fallback extracted 16 linear STFT bins paired with unnormalized RMS volume (`rms`) and zero-crossing rate (`zcr`), gated silence at the 25th energy percentile, and clustered with `silhouette_score > 0.18` — causing single-speaker intonation or volume changes to over-split into 2–3 false speakers.
 
-1. Express completes Whisper streaming first, saves `transcripts` + `transcript_segments`, marks the meeting `transcribed`, and notifies SSE subscribers (`stage: "transcript_ready"`) so users can read, search, edit, and export transcripts right away.
-2. When diarization is enabled (default in `balanced` and `high_accuracy` modes), `processingWorker.js` enqueues a separate PostgreSQL-backed `diarization` job.
-3. Users can trigger or retry speaker identification independently at any time via `POST /api/meetings/:id/diarize` (or the **Identify speakers** / **Re-identify speakers** button in `MeetingDetailPage.jsx`) without re-running Whisper.
-4. If diarization fails or is unavailable, the meeting's completed transcript and segments remain intact.
+The upgraded diarizer operates on `16 kHz` mono waveforms (`np.ndarray`) without FFmpeg subprocesses:
 
-## Implementation (`ai-service/app/services/diarization_service.py`)
+1. **Speaker Count Modes (`auto`, `single`, `multi`):**
+   - `single`: Fast path (`engine="single_speaker"`) skips multi-speaker clustering, assigns all active voiced segments to `Speaker 1`, and preserves transcript timestamps (`0.018s` on an `8m 18s` MP4).
+   - `auto` *(default)* & `multi` (`expected_speakers`, `min_speakers`, `max_speakers`): Uses Pyannote 3.1 when installed and `HF_TOKEN` is configured, or the calibrated CPU MFCC pipeline below.
+2. **Volume-Invariant MFCC Embeddings & Noise Gating:**
+   - Computes 32-band Mel filterbank log energies (`90–6800 Hz`) with pre-emphasis and DCT (`c1..c14` + standard deviation + delta cadence, excluding `c0` loudness).
+   - Caps noise-floor gating against `speech_p90 * 0.35` so continuous speech without long pauses is retained while silent frames are filtered.
+3. **Cosine Clustering, Duration Guard & Merging:**
+   - Clusters via `AgglomerativeClustering(metric="cosine", linkage="average")` guarded by `DIARIZATION_SILHOUETTE_THRESHOLD=0.31`, folds micro-clusters (`< DIARIZATION_MIN_SPEAKER_SECONDS=2.25s`), merges over-split clusters exceeding `DIARIZATION_MERGE_COSINE_THRESHOLD=0.93`, and smooths transient flickers (`DIARIZATION_MIN_TURN_SECONDS=1.0s`).
 
-Diarization operates on decoded `16 kHz` mono waveforms (`np.ndarray`) without FFmpeg subprocesses:
+## Manual Correction & Editing
 
-1. **Primary Tier — Pyannote.audio (`pyannote/speaker-diarization-3.1`)**: Used automatically when `pyannote.audio` is installed and `HF_TOKEN` is configured.
-2. **CPU Fallback Tier — Acoustic MFCC + Agglomerative Clustering**: Uses NumPy, SciPy (`dct`, `fft`), and `scikit-learn` (`AgglomerativeClustering` with cosine affinity + silhouette speaker-count estimation `1..6`) when Pyannote or `HF_TOKEN` is unavailable.
-3. **Graceful Degradation**: Disabled via `DIARIZATION_ENABLED=false` cleanly without generating fabricated speaker identities.
-
-## Alignment & Editing
-
-- `meetingModel.applySpeakerTurns(meetingId, turns)` assigns each persisted `transcript_segments` row to the overlapping speaker turn while preserving any manual segment text edits, upserts generic `Speaker 1`, `Speaker 2` rows in `speakers`, resynchronizes full transcript text, and queues ChromaDB re-indexing.
-- Users assign real participant names via `PUT /api/meetings/:id/speakers/:speakerId`.
+- **Merge Speakers (`POST /api/meetings/:id/speakers/merge`):** Atomically reassigns segments from selected source speakers to a target speaker, removes redundant `speakers` entries, resyncs transcript text (`syncFullTranscriptFromSegments`), and updates ChromaDB metadata without retranscribing.
+- **Inline Reassignment & Rename:** Users can reassign individual segments (`PUT /api/meetings/:id/segments/:segmentId`), rename speakers (`PUT /api/meetings/:id/speakers/:speakerId`), or re-run diarization in `Auto`, `Single`, or exact-count mode.

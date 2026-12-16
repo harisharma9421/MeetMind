@@ -188,3 +188,26 @@ def test_transformers_fallback_avoids_deprecated_chunk_length_s():
     assert captured["kwargs"]["generate_kwargs"] == {"task": "transcribe", "language": "en"}
     assert res["transcript"] == "Clean config test."
 
+
+def test_single_speaker_mode_and_volume_invariance():
+    sr = 16000
+    t = np.linspace(0, 4.0, 4 * sr, endpoint=False, dtype=np.float32)
+    # Single vocal harmonic signal with dramatic volume shifts (0.2x -> 1.0x -> 0.4x)
+    base_voice = (0.3 * np.sin(2 * np.pi * 210 * t) + 0.15 * np.sin(2 * np.pi * 420 * t)).astype(np.float32)
+    varied = np.concatenate([
+        base_voice[: sr] * 0.2,
+        base_voice[sr : 2 * sr] * 1.0,
+        base_voice[2 * sr :] * 0.4,
+    ]).astype(np.float32)
+
+    single_res = diarize_audio(varied, sr, speaker_mode="single")
+    assert single_res["available"] is True
+    assert single_res["engine"] == "single_speaker"
+    assert single_res["speakerCount"] == 1
+    assert all(turn["speakerLabel"] == "Speaker 1" for turn in single_res["turns"])
+
+    auto_res = diarize_audio(varied, sr, speaker_mode="auto")
+    assert auto_res["available"] is True
+    assert auto_res["speakerCount"] == 1
+
+

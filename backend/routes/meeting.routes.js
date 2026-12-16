@@ -17,6 +17,7 @@ router.get('/:id/transcript/export', validateUuidParams('id'), asyncHandler(meet
 router.get('/:id/transcript', validateUuidParams('id'), asyncHandler(meetingController.getTranscript));
 router.get('/:id/segments', validateUuidParams('id'), asyncHandler(meetingController.getSegments));
 router.put('/:id/segments/:segmentId', validateUuidParams('id', 'segmentId'), requireRole('Member'), asyncHandler(meetingController.updateSegment));
+router.post('/:id/speakers/merge', validateUuidParams('id'), requireRole('Member'), asyncHandler(meetingController.mergeSpeakers));
 router.put('/:id/speakers/:speakerId', validateUuidParams('id', 'speakerId'), requireRole('Member'), asyncHandler(meetingController.renameSpeaker));
 router.get('/:id/report/pdf', validateUuidParams('id'), asyncHandler(meetingController.downloadReportPdf));
 router.get('/:id/report', validateUuidParams('id'), asyncHandler(meetingController.getReport));
@@ -25,6 +26,8 @@ router.post('/:id/upload', validateUuidParams('id'), requireRole('Member'), asyn
 router.post('/:id/transcribe', validateUuidParams('id'), requireRole('Member'), asyncHandler(meetingController.transcribe));
 router.post('/:id/diarize', validateUuidParams('id'), requireRole('Member'), asyncHandler(meetingController.diarizeMeeting));
 router.post('/:id/summarize', validateUuidParams('id'), requireRole('Member'), asyncHandler(meetingController.summarize));
+router.get('/:id/action-items/suggestions', validateUuidParams('id'), asyncHandler(meetingController.getSuggestedActionItems));
+router.post('/:id/action-items/drafts', validateUuidParams('id'), requireRole('Member'), asyncHandler(meetingController.createActionItemDrafts));
 router.put('/:id/transcript', validateUuidParams('id'), requireRole('Member'), asyncHandler(meetingController.saveTranscript));
 router.put('/:id/summary', validateUuidParams('id'), requireRole('Member'), asyncHandler(meetingController.updateSummary));
 router.post('/:id/reindex', validateUuidParams('id'), requireRole('Member'), asyncHandler(meetingController.reindex));

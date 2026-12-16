@@ -57,6 +57,10 @@ class Settings:
     hf_token = os.getenv("HF_TOKEN", "").strip()
     diarization_enabled = _bool_env("DIARIZATION_ENABLED", True)
     diarization_model = os.getenv("DIARIZATION_MODEL", "pyannote/speaker-diarization-3.1").strip()
+    diarization_silhouette_threshold = float(os.getenv("DIARIZATION_SILHOUETTE_THRESHOLD", "0.31"))
+    diarization_merge_cosine_threshold = float(os.getenv("DIARIZATION_MERGE_COSINE_THRESHOLD", "0.93"))
+    diarization_min_turn_seconds = float(os.getenv("DIARIZATION_MIN_TURN_SECONDS", "1.0"))
+    diarization_min_speaker_seconds = float(os.getenv("DIARIZATION_MIN_SPEAKER_SECONDS", "2.25"))
     chroma_dir = os.getenv("CHROMA_DIR", str(ROOT / "chroma_data"))
     temp_dir = os.getenv("TEMP_DIR", str(Path(tempfile.gettempdir()) / "meetmind_ai_temp"))
 

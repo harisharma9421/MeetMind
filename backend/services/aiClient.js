@@ -61,7 +61,10 @@ export async function transcribeFile(filePath, filename, options = {}) {
   if (options.engine) form.append('engine', options.engine);
   if (options.task) form.append('task', options.task);
   if (options.diarize !== undefined) form.append('diarize', String(Boolean(options.diarize)));
+  if (options.speakerMode) form.append('speaker_mode', String(options.speakerMode));
   if (options.expectedSpeakers) form.append('expected_speakers', String(options.expectedSpeakers));
+  if (options.minSpeakers) form.append('min_speakers', String(options.minSpeakers));
+  if (options.maxSpeakers) form.append('max_speakers', String(options.maxSpeakers));
   if (options.wordTimestamps !== undefined) form.append('word_timestamps', String(Boolean(options.wordTimestamps)));
   return request('/ai/transcribe', { method: 'POST', body: form, timeoutMs: 20 * 60 * 1000 });
 }
@@ -175,11 +178,18 @@ export async function transcribeFileStream(
   return finalResult;
 }
 
-export async function diarizeFile(filePath, filename, { expectedSpeakers } = {}) {
+export async function diarizeFile(
+  filePath,
+  filename,
+  { expectedSpeakers, speakerMode, minSpeakers, maxSpeakers } = {},
+) {
   const buffer = await fs.readFile(filePath);
   const form = new FormData();
   form.append('file', new Blob([buffer]), filename || 'recording.wav');
+  if (speakerMode) form.append('speaker_mode', String(speakerMode));
   if (expectedSpeakers) form.append('expected_speakers', String(expectedSpeakers));
+  if (minSpeakers) form.append('min_speakers', String(minSpeakers));
+  if (maxSpeakers) form.append('max_speakers', String(maxSpeakers));
   return request('/ai/diarize', { method: 'POST', body: form, timeoutMs: 10 * 60 * 1000 });
 }
 

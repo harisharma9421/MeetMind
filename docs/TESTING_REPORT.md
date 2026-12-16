@@ -7,18 +7,11 @@ Command:
 .\ai-service\.venv\Scripts\python.exe -m pytest -v ai-service\tests datasets\tests evaluation\tests training\tests
 ```
 
-Results (**26/26 passed**, `0` warnings):
-- `ai-service/tests/test_api_contracts.py` (3 tests):
-  - `/health` verifies `mediaDecoder.ready === True`, `pyav === True`, `systemFfmpegRequired === False`, and all 8 media formats.
-  - `/ai/evaluate` enforces `x-internal-key` (`401` when missing/invalid) and runs `action_extraction` evaluation returning `precision`, `recall`, `f1`.
-  - `/ai/transcribe/stream` streams real NDJSON `progress` and `result` events cleanly.
-- `ai-service/tests/test_audio_decoder.py` (9 tests):
-  - Verifies zero system FFmpeg executable requirement, WAV stereo-to-mono float32 normalization, parameterized PyAV decoding across `.mp3`, `.mp4`, `.m4a`, `.webm` (Opus), `.ogg` (Opus), `.flac`, and invalid/empty/video-only file rejection.
-- `ai-service/tests/test_whisper_and_diarization.py` (5 tests):
-  - Array-based Whisper decoding without FFmpeg subprocesses, diarization speaker turn alignment, `ModelManager` singleton reuse & quality modes (`fast`, `balanced`, `high_accuracy`), `FasterWhisper` streaming generator progress callbacks, and `TransformersEngine` clean `generate_kwargs` without `chunk_length_s`.
-- `datasets/tests/test_dataset_pipeline.py` (2 tests): dataset config schema and group-level leakage-free split/stats.
-- `evaluation/tests/test_evaluation_metrics.py` (5 tests): WER/CER, DER, ROUGE, Precision/Recall/F1, RAG Recall@K/MRR.
-- `training/tests/test_training_scripts.py` (2 tests): zero train/test overlap & LoRA config generation.
+Results (**27/27 passed**, `0` failures, `0` warnings):
+- `ai-service/tests/test_api_contracts.py` (3 tests): `/health` PyAV/no-FFmpeg verification, `/ai/evaluate` internal-key auth, `/ai/transcribe/stream` NDJSON progress & result.
+- `ai-service/tests/test_audio_decoder.py` (9 tests): PyAV/SciPy decoding across `.wav`, `.mp3`, `.mp4`, `.m4a`, `.webm`, `.ogg`, `.flac` and corrupted/empty/video-only validation.
+- `ai-service/tests/test_whisper_and_diarization.py` (6 tests): numpy array Whisper inference, 2-speaker sine alignment, single-speaker mode + volume-invariance diarization (`speakerCount == 1`), quality modes & `ModelManager` singleton reuse, `FasterWhisper` streaming progress, and `TransformersEngine` clean kwargs.
+- `datasets/tests/test_dataset_pipeline.py` (2 tests), `evaluation/tests/test_evaluation_metrics.py` (5 tests), `training/tests/test_training_scripts.py` (2 tests).
 
 ## 2. Node.js Backend Tests (`backend/tests`)
 
@@ -27,22 +20,14 @@ Command:
 cd backend; npm test
 ```
 
-Results (**15/15 passed**, `0` failed):
-- `evaluation_and_datasets.test.js` (3 tests), `jobs_and_upload.test.js` (4 tests, including SSE telemetry cache & local async runner), `migrations.test.js` (2 tests), `rbac.test.js` (4 tests), `subtitle.test.js` (2 tests).
+Results (**18/18 passed**, `0` failed):
+- `evaluation_and_datasets.test.js` (3 tests), `jobs_and_upload.test.js` (4 tests), `migrations.test.js` (2 tests), `rbac.test.js` (4 tests), `subtitle.test.js` (2 tests), `task_approval_and_kanban.test.js` (3 tests: `cleanStatus` Kanban + legacy alias normalization, `cleanApprovalStatus`, CSV status formatting).
 
-## 3. Live End-to-End Streaming Integration Test
+## 3. Diarization Evaluation & Live PostgreSQL Integration Verification
 
-Verified against PostgreSQL (`5432`), Express (`5009`), FastAPI (`8009`), PyAV decoder, Faster-Whisper INT8 (`base` and `tiny`), Silero VAD, and acoustic speaker diarization:
-- **8m 18s (`498.81s`) MP4 offline benchmark (`evaluation/results/faster_whisper_profile.json`)**:
-  - PyAV decode: `6.066s` (`86.47 MB` RSS)
-  - Faster-Whisper `tiny` INT8: `95.26s` (`RTF 0.1910`, `108.69 MB`, `96` segments)
-  - Faster-Whisper `base` INT8: `223.70s` (`RTF 0.4485`, `101.75 MB`, `58` segments)
-  - Acoustic diarization: `13.89s` (`130.0 MB`, `2` speakers, `140` turns)
-- **Live E2E SSE Streaming (`balanced` mode, `45s` WAV from the `8m 18s` MP4)**:
-  - Live SSE emitted incremental percentages `[5, 14, 71]` and live partial transcript segments.
-  - Transcript (`10` segments, `language: "en"`) became available at `transcript_ready` in **`22.6s`** before diarization finished.
-  - Separated diarization completed **`+3.8s`** later (`26.4s` total, `2` speakers aligned).
-  - Independent `POST /api/meetings/:id/diarize` returned `202`, SRT (`40` lines) & WebVTT (`WEBVTT`) exported cleanly, and FastAPI logged **0** deprecation/404 warnings.
+- **Single-speaker uploads (`diarize_audio`):** `65eb1823-9cba-4917-9fa0-a77bc11d3fad.mp4` (`498.8s`) detected `1` speaker (`1.445s` `auto`, `0.018s` `single`); `e2c9445a-c173-456d-af25-df156ab162bf.webm` (`73.0s`) detected `1` speaker (`0.076s` `auto`, `0.003s` `single`).
+- **AMI 4-speaker benchmark (`evaluation/results/speaker_diarization_benchmark_20261216_110456.json`):** `DER = 0.6459`, `JER = 0.5520`, `speaker_attribution_accuracy = 0.5024`, `avg_speaker_count_error = 1.0`, `avg_latency_ms = 232.22 ms`.
+- **PostgreSQL Integration Check:** Verified `mergeSpeakers` (`3 -> 1` speaker preserving timestamps), non-auto-publish summarization (`listActionItems == 0`, `dashboardModel == 0`), idempotent `createDraftsFromSuggestions`, re-summarize draft preservation, transactional `approveAndPublishDrafts` (`backlog`), and `moveActionItem` (`doing -> done` sets `completed_at`, `done -> review` clears `completed_at`).
 
 ## 4. Frontend Production Build
 
@@ -50,4 +35,4 @@ Command:
 ```powershell
 cd frontend; npm run build
 ```
-Result: **Succeeded** (`vite build` transformed `2,098` modules -> `dist/assets/index-CHm3eNR6.js`, `862.76 kB`).
+Result: **Succeeded** (`vite build` transformed `2,108` modules -> `dist/assets/index-Ct87bLyT.js`, `960.63 kB`).

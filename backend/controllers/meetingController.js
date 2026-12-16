@@ -39,11 +39,12 @@ export async function authorizeUpload(req, res, next) {
 }
 
 async function meetingPayload(meeting) {
-  const [participants, transcript, summary, actionItems, speakers, segments, speakerParticipation, jobs] = await Promise.all([
+  const [participants, transcript, summary, actionItems, suggestedItems, speakers, segments, speakerParticipation, jobs] = await Promise.all([
     meetingModel.getParticipants(meeting.id),
     meetingModel.getTranscript(meeting.id),
     meetingModel.getSummary(meeting.id),
     actionItemModel.listForMeeting(meeting.id),
+    actionItemModel.listSuggestionsAndDraftsForMeeting(meeting.id),
     meetingModel.listSpeakers(meeting.id),
     meetingModel.listSegments(meeting.id),
     meetingModel.getSpeakerParticipation(meeting.id),
@@ -56,6 +57,7 @@ async function meetingPayload(meeting) {
     transcript: transcript ? toCamel(transcript) : null,
     summary: summary ? toCamel(summary) : null,
     actionItems: mapRows(actionItems),
+    suggestedItems: mapRows(suggestedItems),
     speakers: mapRows(speakers),
     segments: mapRows(segments),
     speakerParticipation: mapRows(speakerParticipation),
@@ -245,7 +247,10 @@ export async function transcribe(req, res) {
   const qualityMode = ['fast', 'balanced', 'high_accuracy'].includes(req.body?.qualityMode)
     ? req.body.qualityMode
     : 'balanced';
-  const defaultDiarize = qualityMode === 'fast' ? false : true;
+  const speakerMode = ['auto', 'single', 'multi'].includes(req.body?.speakerMode)
+    ? req.body.speakerMode
+    : 'auto';
+  const defaultDiarize = speakerMode === 'single' ? true : (qualityMode === 'fast' ? false : true);
   const diarize = req.body?.diarize === undefined ? defaultDiarize : Boolean(req.body.diarize);
 
   const options = {
@@ -254,7 +259,12 @@ export async function transcribe(req, res) {
     language: req.body?.language || undefined,
     engine: req.body?.engine || undefined,
     diarize,
-    expectedSpeakers: req.body?.expectedSpeakers ? Number(req.body.expectedSpeakers) : undefined,
+    speakerMode,
+    expectedSpeakers: speakerMode === 'single'
+      ? 1
+      : (req.body?.expectedSpeakers ? Number(req.body.expectedSpeakers) : undefined),
+    minSpeakers: req.body?.minSpeakers ? Number(req.body.minSpeakers) : undefined,
+    maxSpeakers: req.body?.maxSpeakers ? Number(req.body.maxSpeakers) : undefined,
     wordTimestamps: req.body?.wordTimestamps === undefined ? undefined : Boolean(req.body.wordTimestamps),
   };
 
@@ -290,14 +300,22 @@ export async function diarizeMeeting(req, res) {
     throw httpError(409, 'Transcribe the recording first before running speaker diarization.');
   }
 
-  const expectedSpeakers = req.body?.expectedSpeakers ? Number(req.body.expectedSpeakers) : undefined;
+  const speakerMode = ['auto', 'single', 'multi'].includes(req.body?.speakerMode)
+    ? req.body.speakerMode
+    : 'auto';
+  const expectedSpeakers = speakerMode === 'single'
+    ? 1
+    : (req.body?.expectedSpeakers ? Number(req.body.expectedSpeakers) : undefined);
+  const minSpeakers = req.body?.minSpeakers ? Number(req.body.minSpeakers) : undefined;
+  const maxSpeakers = req.body?.maxSpeakers ? Number(req.body.maxSpeakers) : undefined;
+
   const enqueued = await enqueueBackgroundJob({
     workspaceId: meeting.workspace_id,
     meetingId: meeting.id,
     requestedBy: req.user.id,
     jobType: 'diarization',
-    idempotencyKey: `diarization:manual:${meeting.id}:${expectedSpeakers || 'auto'}:${Date.now()}`,
-    payload: { options: { expectedSpeakers } },
+    idempotencyKey: `diarization:manual:${meeting.id}:${speakerMode}:${expectedSpeakers || 'auto'}:${Date.now()}`,
+    payload: { options: { speakerMode, expectedSpeakers, minSpeakers, maxSpeakers } },
   });
 
   res.status(202).json({
@@ -393,6 +411,18 @@ export async function getTranscript(req, res) {
   res.json({ transcript: transcript ? toCamel(transcript) : null });
 }
 
+export async function getSuggestedActionItems(req, res) {
+  const meeting = await accessibleMeeting(req.params.id, req.workspace.id, req.user.id);
+  const items = await actionItemModel.listSuggestionsAndDraftsForMeeting(meeting.id);
+  res.json({ suggestions: mapRows(items) });
+}
+
+export async function createActionItemDrafts(req, res) {
+  const meeting = await accessibleMeeting(req.params.id, req.workspace.id, req.user.id);
+  const drafts = await actionItemModel.createDraftsFromSuggestions(meeting.id, meeting.workspace_id);
+  res.json({ drafts: mapRows(drafts) });
+}
+
 export async function getReport(req, res) {
   const meeting = await accessibleMeeting(req.params.id, req.workspace.id, req.user.id);
   res.json(await meetingPayload(meeting));
@@ -451,6 +481,33 @@ export async function renameSpeaker(req, res) {
   if (!updated) throw httpError(404, 'Speaker not found.');
   await safeIndex(meeting.id, meeting.user_id || req.user.id);
   res.json({ speaker: toCamel(updated) });
+}
+
+export async function mergeSpeakers(req, res) {
+  const meeting = await accessibleMeeting(req.params.id, req.workspace.id, req.user.id);
+  const targetSpeakerId = req.body?.targetSpeakerId;
+  const sourceSpeakerIds = Array.isArray(req.body?.sourceSpeakerIds) ? req.body.sourceSpeakerIds : [];
+  if (!isUuid(targetSpeakerId)) throw httpError(400, 'Select a valid target speaker.');
+  for (const sid of sourceSpeakerIds) {
+    if (!isUuid(sid)) throw httpError(400, 'Invalid source speaker identifier.');
+  }
+
+  const merged = await meetingModel.mergeSpeakers(meeting.id, {
+    targetSpeakerId,
+    sourceSpeakerIds,
+  });
+  if (!merged) throw httpError(404, 'Target speaker not found.');
+
+  await safeIndex(meeting.id, meeting.user_id || req.user.id);
+  const updatedMeeting = await meetingModel.findAccessible(meeting.id, req.workspace.id, req.user.id);
+  res.json({
+    message: merged.mergedCount
+      ? `Merged ${merged.mergedCount} speaker(s) into ${merged.target.display_name}.`
+      : 'No duplicate speakers merged.',
+    mergedCount: merged.mergedCount,
+    reassignedSegments: merged.reassignedSegments,
+    ...await meetingPayload(updatedMeeting),
+  });
 }
 
 export async function exportTranscript(req, res) {
