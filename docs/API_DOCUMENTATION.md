@@ -22,7 +22,7 @@ Authentication: `Authorization: Bearer <JWT>` and optional `x-workspace-id: <UUI
 - `GET /api/meetings?search=&projectId=&status=` — Workspace-scoped meeting list
 - `GET /api/meetings/:id` — Returns `{ meeting, participants, transcript, summary, actionItems, speakers, segments, speakerParticipation, jobs }`
 - `PUT /api/meetings/:id`, `DELETE /api/meetings/:id`
-- `POST /api/meetings/:id/upload` — Multipart upload (`.wav`, `.mp3`, `.mp4`, `.m4a`, `.webm`, `.ogg`, `.flac`, `.aac`, magic-byte verified)
+- `POST /api/meetings/:id/upload` — Multipart upload (`.wav`, `.mp3`, `.mp4`, `.m4a`, `.webm`, `.ogg`, `.flac`, `.aac`, magic-byte verified; files `> 100 MB` up to `MAX_RAW_UPLOAD_MB` / `1024 MB` are automatically compressed losslessly to FLAC via `/ai/compress` with zero speech data loss before storage)
 - `POST /api/meetings/:id/transcribe` — `{ qualityMode?: 'fast'|'balanced'|'high_accuracy', model?, language?, engine?, diarize?, speakerMode?: 'auto'|'single'|'multi', expectedSpeakers?, minSpeakers?, maxSpeakers?, wordTimestamps? }` -> `202` queued/streaming job
 - `POST /api/meetings/:id/diarize` — `{ speakerMode?: 'auto'|'single'|'multi', expectedSpeakers?, minSpeakers?, maxSpeakers? }` -> `202` independent speaker diarization / retry job without re-running Whisper
 - `POST /api/meetings/:id/speakers/merge` — `{ targetSpeakerId, sourceSpeakerIds }` -> merges speakers across segments, transcript & RAG index
@@ -64,6 +64,7 @@ Authentication: `Authorization: Bearer <JWT>` and optional `x-workspace-id: <UUI
 - `GET /health` — Media decoder, Faster-Whisper/Transformers `modelState`, hardware telemetry, Diarization, Groq & DB status
 - `POST /ai/transcribe` — Decodes via PyAV/SciPy + Faster-Whisper/Transformers + optional diarization
 - `POST /ai/transcribe/stream` — Streaming NDJSON (`type: progress|result|cancelled|error|heartbeat`) emitting per-segment progress, ETA, and partial segments
+- `POST /ai/compress` — Losslessly compresses media exceeding `target_max_mb` (default `100 MB`) to FLAC (`lossless_flac_native` or `16 kHz` mono `lossless_flac_16k_mono` fallback) without dropping speech data; streams temp uploads and returns FLAC binary + compression metadata headers
 - `POST /ai/diarize` — Standalone diarization endpoint
 - `POST /ai/summarize` — Groq/LangChain structured intelligence
 - `POST /ai/index`, `DELETE /ai/index`, `POST /ai/assistant/chat`

@@ -198,8 +198,8 @@ export function RecorderPage() {
       setError('Choose a WAV, MP3, MP4, M4A, WebM, OGG, FLAC, or AAC file.');
       return;
     }
-    if (next && next.size > 100 * 1024 * 1024) {
-      setError('Files must be smaller than 100 MB.');
+    if (next && next.size > 1024 * 1024 * 1024) {
+      setError('Files larger than 1024 MB (1 GB) are too large to upload.');
       return;
     }
     setError('');
@@ -234,9 +234,15 @@ export function RecorderPage() {
       if (file) {
         const upload = new FormData();
         upload.append('file', file);
-        await api.post(`/meetings/${meetingId}/upload`, upload, {
+        const uploadRes = await api.post(`/meetings/${meetingId}/upload`, upload, {
           onUploadProgress: (ev) => setProgress(ev.total ? Math.round((ev.loaded * 100) / ev.total) : 0),
         });
+        const comp = uploadRes?.data?.compression;
+        if (comp?.compressed) {
+          const origMb = (comp.originalSizeBytes / (1024 * 1024)).toFixed(1);
+          const compMb = (comp.compressedSizeBytes / (1024 * 1024)).toFixed(1);
+          toast?.success(`Losslessly compressed ${origMb} MB -> ${compMb} MB (${String(comp.codec || 'flac').toUpperCase()}, zero data loss).`);
+        }
         if (!String(body.transcript || '').trim()) {
           const transcribePayload = {
             qualityMode,
@@ -426,7 +432,11 @@ export function RecorderPage() {
                   {file ? file.name : 'Drop WAV, MP3, MP4, M4A, WebM, OGG, FLAC, or AAC media here'}
                 </strong>
                 <span className="text-xs text-slate-500">
-                  {file ? `${(file.size / (1024 * 1024)).toFixed(2)} MB ready` : 'Up to 100 MB · Decoded in-memory via PyAV + SciPy (no FFmpeg CLI)'}
+                  {file
+                    ? file.size > 100 * 1024 * 1024
+                      ? `${(file.size / (1024 * 1024)).toFixed(2)} MB · Auto lossless FLAC compression (>100 MB, zero data loss)`
+                      : `${(file.size / (1024 * 1024)).toFixed(2)} MB ready`
+                    : 'Files > 100 MB are losslessly compressed to FLAC (up to 1 GB) · Decoded via PyAV + SciPy'}
                 </span>
               </div>
               <label
@@ -546,7 +556,11 @@ export function RecorderPage() {
             {busy && file && (
               <div className="space-y-1.5">
                 <div className="flex justify-between text-xs text-slate-600">
-                  <span>Uploading recording</span>
+                  <span>
+                    {progress >= 100 && file.size > 100 * 1024 * 1024
+                      ? 'Compressing recording losslessly to FLAC (zero speech data loss)...'
+                      : 'Uploading recording'}
+                  </span>
                   <strong className="font-mono-metric text-indigo-600">{progress}%</strong>
                 </div>
                 <div className="h-1.5 rounded-full bg-slate-100 overflow-hidden">

@@ -222,9 +222,10 @@ def decode_audio_with_metadata(file_path: str, target_sample_rate: int = TARGET_
     size_bytes = path.stat().st_size
     if size_bytes <= 0:
         raise ServiceError("The uploaded recording is empty.", 400)
-    max_bytes = settings.max_upload_mb * 1024 * 1024
+    effective_limit_mb = max(settings.max_upload_mb, settings.max_raw_upload_mb)
+    max_bytes = effective_limit_mb * 1024 * 1024
     if size_bytes > max_bytes:
-        raise ServiceError(f"File exceeds the {settings.max_upload_mb} MB limit.", 400)
+        raise ServiceError(f"File exceeds the {effective_limit_mb} MB limit.", 400)
 
     ext = path.suffix.lower()
     if ext not in SUPPORTED_MEDIA_EXTENSIONS:

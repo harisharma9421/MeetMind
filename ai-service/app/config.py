@@ -53,6 +53,7 @@ class Settings:
     model_cache_dir = os.getenv("MODEL_CACHE_DIR", "").strip() or None
 
     max_upload_mb = int(os.getenv("MAX_UPLOAD_MB", "100"))
+    max_raw_upload_mb = int(os.getenv("MAX_RAW_UPLOAD_MB", "1024"))
     max_audio_duration_seconds = int(os.getenv("MAX_AUDIO_DURATION_SECONDS", "7200"))
     hf_token = os.getenv("HF_TOKEN", "").strip()
     diarization_enabled = _bool_env("DIARIZATION_ENABLED", True)

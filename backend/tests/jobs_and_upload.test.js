@@ -1,9 +1,18 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import http from 'node:http';
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
-import { ALLOWED_MEDIA_EXTENSIONS, sourceTypeFor, validateUploadedMediaContent } from '../middleware/upload.js';
+import { compressMediaFile } from '../services/aiClient.js';
+import {
+  ALLOWED_MEDIA_EXTENSIONS,
+  COMPRESSION_THRESHOLD_BYTES,
+  COMPRESSION_THRESHOLD_MB,
+  MAX_RAW_UPLOAD_MB,
+  sourceTypeFor,
+  validateUploadedMediaContent,
+} from '../middleware/upload.js';
 import { subscribeJobEvents, publishJobEvent, getLatestJobTelemetry } from '../services/jobEvents.js';
 import { getWorkerHealth, startWorkers } from '../workers/processingWorker.js';
 
@@ -13,6 +22,9 @@ test('upload middleware accepts all 8 PyAV/SciPy media formats', () => {
   }
   assert.equal(sourceTypeFor('call.webm'), 'video');
   assert.equal(sourceTypeFor('call.m4a'), 'audio');
+  assert.equal(COMPRESSION_THRESHOLD_MB, 100);
+  assert.equal(COMPRESSION_THRESHOLD_BYTES, 100 * 1024 * 1024);
+  assert.ok(MAX_RAW_UPLOAD_MB >= 1024);
 });
 
 test('validateUploadedMediaContent rejects empty and disguised plain-text uploads', async () => {
@@ -69,4 +81,62 @@ test('local PostgreSQL async worker starts cleanly without Redis or BullMQ', asy
   const health = getWorkerHealth();
   assert.equal(health.mode, 'postgresql-local');
   assert.equal(health.running, true);
+});
+
+test('compressMediaFile streams file to /ai/compress and writes compressed FLAC output', async () => {
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'mm-compress-'));
+  const fakeFlac = Buffer.from('fLaC\x00\x00\x00\x22compressed-payload');
+  const origUrl = process.env.AI_SERVICE_URL;
+  const origKey = process.env.INTERNAL_API_KEY;
+
+  const server = http.createServer((req, res) => {
+    const chunks = [];
+    req.on('data', (c) => chunks.push(c));
+    req.on('end', () => {
+      assert.equal(req.method, 'POST');
+      assert.equal(req.url, '/ai/compress');
+      assert.equal(req.headers['x-internal-key'], 'unit-test-key');
+      res.writeHead(200, {
+        'Content-Type': 'audio/flac',
+        'X-Compressed': 'true',
+        'X-Original-Size': '120000000',
+        'X-Compressed-Size': String(fakeFlac.length),
+        'X-Duration-Seconds': '600.000',
+        'X-Sample-Rate': '44100',
+        'X-Channels': '2',
+        'X-Compression-Codec': 'flac',
+        'X-Compression-Strategy': 'lossless_flac_native',
+      });
+      res.end(fakeFlac);
+    });
+  });
+
+  await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+  const addr = server.address();
+  process.env.AI_SERVICE_URL = `http://127.0.0.1:${addr.port}`;
+  process.env.INTERNAL_API_KEY = 'unit-test-key';
+
+  try {
+    const srcPath = path.join(dir, 'large-meeting.wav');
+    await fs.writeFile(srcPath, Buffer.from('RIFFdemoWAVEcontent'));
+    const res = await compressMediaFile(srcPath, 'large-meeting.wav', 100);
+    assert.equal(res.compressed, true);
+    assert.equal(res.codec, 'flac');
+    assert.equal(res.strategy, 'lossless_flac_native');
+    assert.equal(res.originalSizeBytes, 120000000);
+    assert.equal(res.compressedSizeBytes, fakeFlac.length);
+    assert.equal(res.durationSeconds, 600);
+    assert.equal(res.sampleRate, 44100);
+    assert.equal(res.channels, 2);
+    assert.ok(res.compressedPath.endsWith('.flac'));
+    const saved = await fs.readFile(res.compressedPath);
+    assert.deepEqual(saved, fakeFlac);
+  } finally {
+    await new Promise((resolve) => server.close(resolve));
+    if (origUrl === undefined) delete process.env.AI_SERVICE_URL;
+    else process.env.AI_SERVICE_URL = origUrl;
+    if (origKey === undefined) delete process.env.INTERNAL_API_KEY;
+    else process.env.INTERNAL_API_KEY = origKey;
+    await fs.rm(dir, { recursive: true, force: true });
+  }
 });

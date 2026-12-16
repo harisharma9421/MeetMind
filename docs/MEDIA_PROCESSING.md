@@ -10,8 +10,10 @@ All media decoding runs inside the Python AI service via [`ai-service/app/servic
 
 ## Decoding Pipeline
 
-1. **Extension & Non-Empty Validation** (`backend/middleware/upload.js`):
-   - Express verifies extension allowlist (`.wav`, `.mp3`, `.mp4`, `.m4a`, `.webm`, `.ogg`, `.flac`, `.aac`), maximum file size (`MAX_UPLOAD_MB`, default `100 MB`), and actual binary magic bytes via `file-type`.
+1. **Extension, Non-Empty & Automatic Lossless Compression (>100 MB)** (`backend/middleware/upload.js`, `ai-service/app/services/media_compressor.py`):
+   - Express verifies extension allowlist (`.wav`, `.mp3`, `.mp4`, `.m4a`, `.webm`, `.ogg`, `.flac`, `.aac`), raw staging limit (`MAX_RAW_UPLOAD_MB`, default `1024 MB`), and actual binary magic bytes via `file-type`.
+   - Files `<= MAX_UPLOAD_MB` (`100 MB`) pass through untouched (`passthru`).
+   - Files `> MAX_UPLOAD_MB` (`100 MB`) are streamed to `POST /ai/compress` and losslessly compressed via PyAV `libflac` without requiring system FFmpeg: Stage 1 strips video frames and preserves native audio rate (up to `48 kHz`) and mono/stereo channels (`lossless_flac_native`); if Stage 1 still exceeds `100 MB`, Stage 2 writes `16 kHz` mono lossless FLAC (`lossless_flac_16k_mono`) preserving full Whisper speech bandwidth with zero truncated words/timestamps. The oversized temporary upload is unlinked after swapping in the compressed `.flac` file.
 2. **Stream Selection** (`decode_audio_with_metadata`):
    - Opens container with PyAV, inspects `container.streams.audio`, and rejects videos without an audio track (`400 Bad Request`).
    - Video streams are never decoded frame-by-frame.

@@ -1,4 +1,5 @@
 import fs from 'fs/promises';
+import path from 'path';
 import { createReadStream } from 'fs';
 import { createHash } from 'crypto';
 import * as meetingModel from '../models/meetingModel.js';
@@ -9,7 +10,12 @@ import { enqueueBackgroundJob } from '../queues/processingQueue.js';
 import { buildReportPdf } from '../services/reportService.js';
 import { buildSrt, buildTxt, buildVtt } from '../services/subtitleService.js';
 import { resolveStoredFile } from '../config/paths.js';
-import { sourceTypeFor, validateUploadedMediaContent } from '../middleware/upload.js';
+import {
+  COMPRESSION_THRESHOLD_BYTES,
+  COMPRESSION_THRESHOLD_MB,
+  sourceTypeFor,
+  validateUploadedMediaContent,
+} from '../middleware/upload.js';
 import { hasMinRole, isUuid } from '../middleware/rbac.js';
 import { recordAudit } from '../models/collaborationModel.js';
 import { mapRows, toCamel } from '../utils/case.js';
@@ -200,7 +206,58 @@ export async function uploadMedia(req, res) {
     throw err;
   }
 
-  const sha256 = await sha256File(req.file.path);
+  let finalPath = req.file.path;
+  let finalFilename = req.file.filename;
+  let finalSizeBytes = validation.sizeBytes;
+  let finalMimeType = validation.mimeType || req.file.mimetype || null;
+  let finalSourceType = sourceTypeFor(req.file.originalname);
+  let durationSeconds = null;
+  let sampleRate = null;
+  let channels = null;
+  let codec = null;
+  let compression = {
+    compressed: false,
+    originalSizeBytes: validation.sizeBytes,
+    compressedSizeBytes: validation.sizeBytes,
+    strategy: 'passthru',
+  };
+
+  if (validation.sizeBytes > COMPRESSION_THRESHOLD_BYTES) {
+    let comp;
+    try {
+      comp = await aiClient.compressMediaFile(
+        req.file.path,
+        req.file.originalname,
+        COMPRESSION_THRESHOLD_MB,
+      );
+    } catch (err) {
+      await fs.unlink(req.file.path).catch(() => {});
+      throw err;
+    }
+
+    if (comp?.compressedPath && comp.compressedPath !== req.file.path) {
+      await fs.unlink(req.file.path).catch(() => {});
+      finalPath = comp.compressedPath;
+      finalFilename = path.basename(comp.compressedPath);
+      finalSizeBytes = comp.compressedSizeBytes;
+      finalMimeType = comp.codec === 'flac' ? 'audio/flac' : finalMimeType;
+      finalSourceType = comp.codec === 'flac' ? 'audio' : finalSourceType;
+      durationSeconds = comp.durationSeconds ?? null;
+      sampleRate = comp.sampleRate ?? null;
+      channels = comp.channels ?? null;
+      codec = comp.codec ?? null;
+      compression = {
+        compressed: Boolean(comp.compressed),
+        originalSizeBytes: validation.sizeBytes,
+        compressedSizeBytes: comp.compressedSizeBytes,
+        codec: comp.codec || 'flac',
+        strategy: comp.strategy || 'lossless_flac_native',
+        durationSeconds: comp.durationSeconds ?? null,
+      };
+    }
+  }
+
+  const sha256 = await sha256File(finalPath);
 
   if (meeting.audio_url) {
     await fs.unlink(resolveStoredFile(meeting.audio_url)).catch(() => {});
@@ -213,22 +270,29 @@ export async function uploadMedia(req, res) {
   const updated = await meetingModel.attachFile({
     meetingId: meeting.id,
     workspaceId: req.workspace.id,
-    filename: req.file.filename,
+    filename: finalFilename,
     originalFilename: req.file.originalname,
-    sourceType: sourceTypeFor(req.file.originalname),
+    sourceType: finalSourceType,
     nextStatus,
   });
 
   await meetingModel.saveRecordingMetadata({
     meetingId: meeting.id,
-    storageKey: req.file.filename,
+    storageKey: finalFilename,
     originalFilename: req.file.originalname,
-    mimeType: validation.mimeType || req.file.mimetype || null,
-    sizeBytes: validation.sizeBytes,
+    mimeType: finalMimeType,
+    sizeBytes: finalSizeBytes,
+    durationSeconds,
+    sampleRate,
+    channels,
+    codec,
     sha256,
   });
 
-  res.json(await meetingPayload(updated));
+  res.json({
+    ...(await meetingPayload(updated)),
+    compression,
+  });
 }
 
 export async function transcribe(req, res) {

@@ -1,4 +1,8 @@
 import fs from 'fs/promises';
+import { createWriteStream, openAsBlob } from 'node:fs';
+import { Readable } from 'node:stream';
+import { pipeline } from 'node:stream/promises';
+import path from 'node:path';
 
 function baseUrl() {
   return (process.env.AI_SERVICE_URL || 'http://127.0.0.1:8000').replace(/\/$/, '');
@@ -176,6 +180,74 @@ export async function transcribeFileStream(
   }
 
   return finalResult;
+}
+
+export async function compressMediaFile(filePath, filename, targetMaxMb = 100) {
+  const fileBlob = await openAsBlob(filePath);
+  const form = new FormData();
+  form.append('file', fileBlob, filename || path.basename(filePath) || 'recording.bin');
+  form.append('target_max_mb', String(targetMaxMb));
+
+  let response;
+  try {
+    response = await fetch(`${baseUrl()}/ai/compress`, {
+      method: 'POST',
+      headers: { 'x-internal-key': internalKey() },
+      body: form,
+      signal: AbortSignal.timeout(15 * 60 * 1000),
+    });
+  } catch (error) {
+    const unreachable = error.name === 'TimeoutError'
+      ? 'Lossless media compression timed out.'
+      : 'The AI service is not running. Start the FastAPI app on port 8000 so large uploads (>100 MB) can be compressed cleanly.';
+    const wrapped = new Error(unreachable);
+    wrapped.status = 503;
+    wrapped.expose = true;
+    throw wrapped;
+  }
+
+  if (!response.ok || !response.body) {
+    const data = await response.json().catch(() => ({}));
+    const message = response.status === 401
+      ? 'The API could not authenticate with the AI service. Check that INTERNAL_API_KEY matches in both .env files.'
+      : detailMessage(data.detail || data.error, 'Lossless media compression failed.');
+    const wrapped = new Error(message);
+    wrapped.status = response.status === 401 ? 500 : response.status;
+    wrapped.expose = true;
+    throw wrapped;
+  }
+
+  const compressedFlag = response.headers.get('x-compressed') === 'true';
+  const codec = response.headers.get('x-compression-codec') || 'flac';
+  const strategy = response.headers.get('x-compression-strategy') || 'lossless_flac_native';
+  const originalSizeBytes = Number(response.headers.get('x-original-size') || 0);
+  const compressedSizeBytesHeader = Number(response.headers.get('x-compressed-size') || 0);
+  const durationSecondsRaw = Number(response.headers.get('x-duration-seconds'));
+  const sampleRateRaw = Number(response.headers.get('x-sample-rate'));
+  const channelsRaw = Number(response.headers.get('x-channels'));
+
+  const ext = compressedFlag && codec === 'flac' ? '.flac' : path.extname(filePath);
+  const baseName = path.basename(filePath, path.extname(filePath));
+  const destPath = path.join(path.dirname(filePath), `${baseName}-compressed${ext}`);
+
+  try {
+    await pipeline(Readable.fromWeb(response.body), createWriteStream(destPath));
+    const stat = await fs.stat(destPath);
+    return {
+      compressedPath: destPath,
+      compressed: compressedFlag,
+      originalSizeBytes,
+      compressedSizeBytes: compressedSizeBytesHeader || stat.size,
+      durationSeconds: Number.isFinite(durationSecondsRaw) ? durationSecondsRaw : null,
+      sampleRate: Number.isFinite(sampleRateRaw) ? sampleRateRaw : null,
+      channels: Number.isFinite(channelsRaw) ? channelsRaw : null,
+      codec,
+      strategy,
+    };
+  } catch (error) {
+    await fs.unlink(destPath).catch(() => {});
+    throw error;
+  }
 }
 
 export async function diarizeFile(

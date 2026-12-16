@@ -5,13 +5,15 @@ import uuid
 from pathlib import Path
 
 from fastapi import APIRouter, Depends, File, Form, HTTPException, Request, UploadFile
-from fastapi.responses import StreamingResponse
+from fastapi.responses import FileResponse, StreamingResponse
+from starlette.background import BackgroundTask
 
 from app.config import settings
 from app.errors import ServiceError
 from app.security import verify_internal
 from app.services.audio_decoder import SUPPORTED_MEDIA_EXTENSIONS, decode_audio_with_metadata
 from app.services.diarization_service import align_speakers_with_segments, diarize_audio
+from app.services.media_compressor import compress_media_if_needed
 from app.services.whisper_service import ALLOWED_WHISPER_MODELS, transcribe_audio_detailed
 
 router = APIRouter()
@@ -210,6 +212,104 @@ async def transcribe_stream(
             cancel_event.set()
 
     return StreamingResponse(event_generator(), media_type="application/x-ndjson")
+
+
+async def _stream_upload_temp(upload: UploadFile, filename: str) -> Path:
+    suffix = Path(filename or "").suffix.lower()
+    if suffix not in SUPPORTED_MEDIA_EXTENSIONS:
+        raise HTTPException(
+            status_code=400,
+            detail=f"Unsupported media format '{suffix or 'unknown'}'. Supported: {', '.join(sorted(SUPPORTED_MEDIA_EXTENSIONS))}.",
+        )
+
+    temp_dir = Path(settings.temp_dir)
+    temp_dir.mkdir(parents=True, exist_ok=True)
+    destination = temp_dir / f"{uuid.uuid4()}{suffix}"
+
+    total_written = 0
+    max_raw_bytes = max(settings.max_upload_mb, settings.max_raw_upload_mb) * 1024 * 1024
+    try:
+        with destination.open("wb") as handle:
+            while True:
+                chunk = await upload.read(4 * 1024 * 1024)
+                if not chunk:
+                    break
+                total_written += len(chunk)
+                if total_written > max_raw_bytes:
+                    raise HTTPException(
+                        status_code=400,
+                        detail=f"File exceeds the maximum raw upload size of {max(settings.max_upload_mb, settings.max_raw_upload_mb)} MB.",
+                    )
+                handle.write(chunk)
+    except Exception:
+        destination.unlink(missing_ok=True)
+        raise
+
+    if total_written <= 0:
+        destination.unlink(missing_ok=True)
+        raise HTTPException(status_code=400, detail="The uploaded recording is empty.")
+
+    return destination
+
+
+def _cleanup_paths(*paths: Path) -> None:
+    seen: set[Path] = set()
+    for path in paths:
+        if path in seen:
+            continue
+        seen.add(path)
+        try:
+            path.unlink(missing_ok=True)
+        except Exception:
+            pass
+
+
+@router.post("/compress")
+async def compress_media(
+    file: UploadFile = File(...),
+    target_max_mb: float | None = Form(default=None),
+    _: None = Depends(verify_internal),
+):
+    """Losslessly compress media exceeding target_max_mb (default 100 MB) to FLAC without speech loss."""
+    effective_target_mb = float(settings.max_upload_mb if target_max_mb is None else target_max_mb)
+    if effective_target_mb <= 0:
+        raise HTTPException(status_code=400, detail="target_max_mb must be positive.")
+
+    destination = await _stream_upload_temp(file, file.filename or "")
+    try:
+        result = await asyncio.to_thread(
+            compress_media_if_needed,
+            destination,
+            target_max_mb=effective_target_mb,
+            output_dir=settings.temp_dir,
+        )
+    except ServiceError as exc:
+        _cleanup_paths(destination)
+        raise HTTPException(status_code=exc.status_code, detail=str(exc)) from exc
+    except Exception:
+        _cleanup_paths(destination)
+        raise
+
+    out_stem = Path(file.filename or "recording").stem or "recording"
+    download_name = f"{out_stem}.flac" if result.compressed else (file.filename or destination.name)
+    media_type = "audio/flac" if result.compressed else "application/octet-stream"
+
+    return FileResponse(
+        path=str(result.output_path),
+        media_type=media_type,
+        filename=download_name,
+        headers={
+            "X-Compressed": "true" if result.compressed else "false",
+            "X-Original-Size": str(result.original_size_bytes),
+            "X-Compressed-Size": str(result.compressed_size_bytes),
+            "X-Duration-Seconds": f"{result.duration_seconds:.3f}",
+            "X-Sample-Rate": str(result.sample_rate),
+            "X-Channels": str(result.channels),
+            "X-Compression-Codec": result.codec,
+            "X-Compression-Strategy": result.strategy,
+        },
+        background=BackgroundTask(_cleanup_paths, destination, result.output_path),
+    )
 
 
 @router.post("/diarize")

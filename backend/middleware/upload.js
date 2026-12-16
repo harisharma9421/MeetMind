@@ -61,11 +61,18 @@ function fileFilter(req, file, cb) {
   cb(null, true);
 }
 
+export const COMPRESSION_THRESHOLD_MB = Number(process.env.MAX_UPLOAD_MB) || 100;
+export const COMPRESSION_THRESHOLD_BYTES = COMPRESSION_THRESHOLD_MB * 1024 * 1024;
+export const MAX_RAW_UPLOAD_MB = Math.max(
+  COMPRESSION_THRESHOLD_MB,
+  Number(process.env.MAX_RAW_UPLOAD_MB) || 1024,
+);
+
 export const upload = multer({
   storage,
   fileFilter,
   limits: {
-    fileSize: (Number(process.env.MAX_UPLOAD_MB) || 100) * 1024 * 1024,
+    fileSize: MAX_RAW_UPLOAD_MB * 1024 * 1024,
   },
 });
 

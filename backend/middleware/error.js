@@ -9,8 +9,9 @@ export function errorHandler(err, req, res, next) {
   }
 
   if (err.code === 'LIMIT_FILE_SIZE') {
-    const maxMb = process.env.MAX_UPLOAD_MB || 100;
-    res.status(400).json({ error: `File is too large. The maximum size is ${maxMb} MB.` });
+    const thresholdMb = Number(process.env.MAX_UPLOAD_MB) || 100;
+    const maxRawMb = Math.max(thresholdMb, Number(process.env.MAX_RAW_UPLOAD_MB) || 1024);
+    res.status(400).json({ error: `File is too large. The maximum incoming size before compression is ${maxRawMb} MB.` });
     return;
   }
 
