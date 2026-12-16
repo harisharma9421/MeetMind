@@ -152,24 +152,33 @@ def _condense_long_transcript(llm, transcript):
     if len(transcript) <= 14000:
         return transcript, False
     notes = []
-    chunks = [transcript[index:index + 7000] for index in range(0, len(transcript), 7000)]
-    for number, chunk in enumerate(chunks[:8], start=1):
-        response = llm.invoke(
-            "List only the facts, decisions, problems, plans, and assigned tasks in this transcript excerpt. "
-            "Do not add anything that is not written here.\n\n"
-            f"Excerpt {number}:\n{chunk}"
-        )
+    chunks = [transcript[index:index + 8000] for index in range(0, len(transcript), 8000)]
+    for number, chunk in enumerate(chunks[:12], start=1):
+        try:
+            response = llm.invoke(
+                "List only the facts, decisions, problems, plans, and assigned tasks in this transcript excerpt. "
+                "Do not add anything that is not written here.\n\n"
+                f"Excerpt {number}:\n{chunk}"
+            )
+        except Exception as exc:
+            raise ServiceError(f"Groq failed while condensing transcript excerpt {number}: {exc}", 502) from exc
         notes.append(content_to_text(response.content))
     combined = "\n\n".join(note for note in notes if note)
-    return combined or transcript[:14000], len(chunks) > 8
+    return combined or transcript[:14000], len(chunks) > 12
 
 
 def summarize_meeting(meeting_id, user_id):
     """Generative step: a pretrained transformer writes structured notes from the transcript."""
     meeting = _load_meeting(meeting_id, user_id)
     transcript = meeting["transcript_text"].strip()
+    if len(transcript) > 14000:
+        # Plain-text chunk condensation must not enforce response_format=json_object.
+        condense_llm = build_llm(temperature=0.1, json_mode=False)
+        source, truncated = _condense_long_transcript(condense_llm, transcript)
+    else:
+        source, truncated = transcript, False
+
     llm = build_llm(temperature=0.2, json_mode=True)
-    source, truncated = _condense_long_transcript(llm, transcript)
 
     try:
         from langchain_core.prompts import ChatPromptTemplate
@@ -182,21 +191,29 @@ def summarize_meeting(meeting_id, user_id):
     ])
     # The pipe sends the filled prompt to Groq-hosted inference. The model is not trained here.
     chain = prompt | llm
-    response = chain.invoke({
-        "title": meeting["title"],
-        "meeting_date": iso_date(meeting["meeting_date"]),
-        "participants": meeting["participants"] or NOT_SPECIFIED,
-        "source": source,
-    })
+    try:
+        response = chain.invoke({
+            "title": meeting["title"],
+            "meeting_date": iso_date(meeting["meeting_date"]),
+            "participants": meeting["participants"] or NOT_SPECIFIED,
+            "source": source,
+        })
+    except ServiceError:
+        raise
+    except Exception as exc:
+        raise ServiceError(f"Groq summarization failed: {exc}", 502) from exc
 
     try:
         parsed = _parse_json(content_to_text(response.content))
     except (ValueError, json.JSONDecodeError):
-        retry = llm.invoke(
-            "Return only the JSON object for the meeting notes you just produced. "
-            "Do not add markdown or new facts.\n\n"
-            + content_to_text(response.content)
-        )
+        try:
+            retry = llm.invoke(
+                "Return only the JSON object for the meeting notes you just produced. "
+                "Do not add markdown or new facts.\n\n"
+                + content_to_text(response.content)
+            )
+        except Exception as exc:
+            raise ServiceError(f"Groq summarization retry failed: {exc}", 502) from exc
         try:
             parsed = _parse_json(content_to_text(retry.content))
         except (ValueError, json.JSONDecodeError) as exc:

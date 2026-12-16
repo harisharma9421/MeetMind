@@ -116,3 +116,58 @@ def test_transcribe_stream_emits_ndjson_progress_and_result(tmp_path: Path):
     finally:
         settings.internal_api_key = orig_key
 
+
+def test_summarize_long_transcript_uses_plaintext_condense_before_json_summary():
+    import json
+    from datetime import date
+    from unittest.mock import patch
+    from langchain_core.messages import AIMessage
+    from langchain_core.runnables import RunnableLambda
+    from app.services import llm_service
+
+    long_transcript = "Alice: We agreed to ship v2 on Friday. Bob: I will verify tests. " * 320
+    assert len(long_transcript) > 14000
+
+    build_calls: list[bool] = []
+
+    def fake_build_llm(temperature=0.2, json_mode=False):
+        build_calls.append(bool(json_mode))
+
+        def _invoke(inp):
+            text = str(inp)
+            if json_mode:
+                # Groq requires "json" in messages whenever json_mode=True.
+                assert "json" in text.lower()
+                return AIMessage(
+                    content=json.dumps({
+                        "short_summary": "Alice and Bob aligned on v2 delivery.",
+                        "detailed_summary": "Detailed notes from condensed excerpts.",
+                        "discussion_points": ["v2 delivery timeline"],
+                        "decisions": ["Ship v2 on Friday"],
+                        "problems": [],
+                        "future_plans": [],
+                        "key_takeaways": ["Verify tests before launch"],
+                        "action_items": [],
+                    })
+                )
+            return AIMessage(content="- Agreed to ship v2 on Friday.\n- Bob will verify tests.")
+
+        return RunnableLambda(_invoke)
+
+    fake_meeting = {
+        "id": "00000000-0000-0000-0000-000000000001",
+        "title": "Long Weekly Sync",
+        "meeting_date": date(2026, 12, 16),
+        "participants": "Alice, Bob",
+        "transcript_text": long_transcript,
+    }
+
+    with patch.object(llm_service, "_load_meeting", return_value=fake_meeting):
+        with patch.object(llm_service, "build_llm", side_effect=fake_build_llm):
+            out = llm_service.summarize_meeting(fake_meeting["id"], "00000000-0000-0000-0000-000000000002")
+
+    assert build_calls == [False, True]
+    assert out["shortSummary"] == "Alice and Bob aligned on v2 delivery."
+    assert out["decisions"] == ["Ship v2 on Friday"]
+
+
