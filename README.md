@@ -1,79 +1,84 @@
-# MeetMind 2.0 — Local AI Meeting Intelligence Platform
+# MeetMind 2.0 — AI Meeting Intelligence Platform
 
-MeetMind is a workspace-scoped AI meeting intelligence platform for private recording capture, FFmpeg-free audio/video decoding, Whisper timestamped transcription, speaker diarization, structured Groq/LangChain summaries, ChromaDB semantic Q&A, action item tracking, reproducible model training, and AI evaluation.
+MeetMind is a local-first AI meeting intelligence and collaborative task workspace built with React, Node.js/Express, PostgreSQL, Python/FastAPI, Faster-Whisper, WeSpeaker ONNX, Groq (`openai/gpt-oss-120b`), LangChain, and ChromaDB.
 
-## Architecture Overview
+---
 
-- **`frontend/`**: React 19, Vite 6, Tailwind CSS, React Router v7, Recharts, Lucide icons, MediaRecorder capture, audio-synced transcript workspace, fetch-based SSE job progress, AI evaluation/training history, and dataset catalog UI.
-- **`backend/`**: Node.js + Express REST API, PostgreSQL (`pg` + sequential migrations), lightweight **PostgreSQL-backed local async runner** + SSE event streaming, `file-type` magic-byte upload validation, SRT/WebVTT/TXT/JSON/PDF/CSV exports, Helmet + rate limiting, and Workspace RBAC (`Owner`, `Admin`, `Member`, `Viewer`). No Redis, BullMQ, or Docker required.
-- **`ai-service/`**: Python + FastAPI service featuring centralized **PyAV + SciPy + NumPy** decoding (zero external FFmpeg executable), **Faster-Whisper (CTranslate2 INT8 + Silero VAD)** primary ASR with optional Hugging Face **Transformers** fallback, singleton **`ModelManager`** lifecycle cache, optional **Pyannote.audio 3.1 / CPU MFCC** speaker diarization, **Groq + LangChain** structured analysis, and configurable Hugging Face sentence-transformer embeddings with **ChromaDB**.
-- **`datasets/`**: Reproducible Hugging Face subset downloader (`Audio(decode=False)` -> PyAV/SciPy WAV), validation, transcript/audio preprocessing, group-isolated splits, and JSON/CSV statistics.
-- **`evaluation/` & `training/`**: Benchmark suites (`WER`/`CER`, `DER`/`JER`, `ROUGE`/`semantic_similarity`, Action Extraction `P`/`R`/`F1`, RAG `Recall@K`/`MRR`) persisted in PostgreSQL, plus CPU-compatible training & experiment logs.
+## Project Tasks & Core Capabilities
 
-## Prerequisites
+- [x] **FFmpeg-Free Media Pipeline:** PyAV, SciPy, and NumPy decoding across `.wav`, `.mp3`, `.mp4`, `.m4a`, `.webm`, `.ogg`, `.flac`, and `.aac`, plus single-pass lossless FLAC compression for uploads over 100 MB (no external FFmpeg binary required).
+- [x] **Fast CPU Transcription:** Faster-Whisper (`CTranslate2 INT8` + Silero VAD) with Transformers fallback, configurable quality modes (`fast`, `balanced`, `high_accuracy`), real-time SSE progress, cooperative cancellation, and SRT/WebVTT/TXT/JSON/PDF exports.
+- [x] **Speaker Diarization & Correction:** `WeSpeaker ResNet34-LM` ONNX speaker embeddings (`auto`, `single`, `exact`, `range` modes), overlap-sum segment alignment, speaker rename/merge, and segment reassignment without re-transcribing.
+- [x] **Long-Meeting Summarization & Rate-Limit Recovery:** Token-aware Map-Reduce + hierarchical reduction backed by PostgreSQL chunk checkpoints (`summarization_checkpoints`), centralized Groq TPM/RPM budgeting (`GroqRequestManager`), automatic `429` retry-delay recovery, and `paused` quota resume.
+- [x] **Grounded RAG Meeting Assistant:** Speaker- and timestamp-aware ChromaDB indexing + PostgreSQL search scoped strictly by workspace permissions.
+- [x] **Task Management, Kanban & Calendar:** Review-before-publish AI task extraction (`suggested` -> `draft` -> `approved`), 4-column drag-and-drop Kanban board (`Backlog`, `Doing`, `Review`, `Done`), interactive monthly Calendar, and CSV export.
+- [x] **Local PostgreSQL Async Processing:** Durable PostgreSQL job queue (`processing_jobs`) with real-time SSE updates — zero Redis, BullMQ, or Docker dependencies.
+- [x] **Datasets & AI Evaluation:** Reproducible dataset subset scripts (`datasets/`) and benchmark suites (`evaluation/`) measuring ASR (`WER`/`CER`), Diarization (`DER`/`JER`), Summarization (`ROUGE`), Action Extraction (`P/R/F1`), and RAG (`Recall@K`/`MRR`).
 
-- **Node.js 20+** and **npm**
-- **Python 3.10+** (verified on Python 3.13)
-- **PostgreSQL 14+**
-- **Groq API Key** (for AI summarization and grounded assistant Q&A)
+---
 
-> **Zero external dependencies for media or queues:** PyAV (`av>=14.0.0`) bundles native FFmpeg shared libraries directly inside the Python virtual environment, and Express executes background jobs locally using PostgreSQL + Node.js without Redis or Docker.
+## Tech Stack
 
-## Local Setup & Startup Commands
+| Layer | Technologies |
+| --- | --- |
+| **Frontend** | React 19, Vite 6, Tailwind CSS, React Router, Recharts, `@dnd-kit` |
+| **Backend** | Node.js 20+, Express, PostgreSQL (`pg`), JWT, Helmet |
+| **AI Service** | Python 3.10+, FastAPI, PyAV (`av`), Faster-Whisper, WeSpeaker ONNX (`onnxruntime`), Groq + LangChain, ChromaDB |
 
-### 1. Create the Database & Configure Backend
+---
+
+## Quick Start
+
+### 1. Backend (Express + PostgreSQL)
 
 ```powershell
 cd backend
-copy .env.example .env   # set DATABASE_URL, JWT_SECRET, INTERNAL_API_KEY
+copy .env.example .env   # Configure DATABASE_URL, JWT_SECRET, INTERNAL_API_KEY
 npm install
 npm run db:migrate
-npm run dev              # http://localhost:5000
+npm run dev              # Runs on http://localhost:5000
 ```
 
-### 2. Configure & Start AI Service
+### 2. AI Service (FastAPI)
 
 ```powershell
 cd ai-service
-copy .env.example .env   # set DATABASE_URL, GROQ_API_KEY, INTERNAL_API_KEY
+copy .env.example .env   # Configure DATABASE_URL, GROQ_API_KEY, INTERNAL_API_KEY
 python -m venv .venv
 .\.venv\Scripts\python.exe -m pip install -r requirements.txt
 .\.venv\Scripts\python.exe -m uvicorn app.main:app --port 8000
 ```
 
-### 3. Start Frontend
+### 3. Frontend (React + Vite)
 
 ```powershell
 cd frontend
 npm install
-npm run dev              # http://localhost:5173
+npm run dev              # Runs on http://localhost:5173
 ```
 
-## Datasets, Benchmarks & Training
+---
+
+## Running Tests & Benchmarks
 
 ```powershell
-# Download bounded dataset subset (no FFmpeg CLI or torchcodec required)
-.\ai-service\.venv\Scripts\python.exe datasets\scripts\download_datasets.py --dataset ami_ihm --max-samples 12
-
-# Run benchmarks and persist results to PostgreSQL
-.\ai-service\.venv\Scripts\python.exe evaluation\scripts\run_benchmarks.py --suite diarization --records datasets\processed\ami_diarization\records.jsonl --save-db
-.\ai-service\.venv\Scripts\python.exe evaluation\scripts\run_benchmarks.py --suite summarization --records datasets\processed\dialogsum_norm.jsonl --max-samples 10 --use-groq --save-db
-```
-
-## Automated Tests & Verification
-
-```powershell
+# Python tests (AI service, datasets, evaluation, training)
 .\ai-service\.venv\Scripts\python.exe -m pytest -v ai-service\tests datasets\tests evaluation\tests training\tests
-cd backend; npm test
-cd frontend; npm run build
+
+# Backend tests
+npm --prefix backend test
+
+# Frontend production build check
+npm --prefix frontend run build
 ```
 
-## Documentation Index
+---
 
-- [MEDIA_PROCESSING.md](docs/MEDIA_PROCESSING.md)
-- [DATASET_CATALOG.md](docs/DATASET_CATALOG.md) & [DATASET_PIPELINE.md](docs/DATASET_PIPELINE.md)
-- [TRANSCRIPTION_ARCHITECTURE.md](docs/TRANSCRIPTION_ARCHITECTURE.md) & [SPEAKER_DIARIZATION.md](docs/SPEAKER_DIARIZATION.md)
-- [BACKGROUND_PROCESSING.md](docs/BACKGROUND_PROCESSING.md)
-- [AI_EVALUATION.md](docs/AI_EVALUATION.md)
+## Documentation
+
+Full architecture, database migrations, API contracts, and evaluation reports are in [`docs/`](docs/):
+- [ARCHITECTURE.md](docs/ARCHITECTURE.md) & [DATABASE_DESIGN.md](docs/DATABASE_DESIGN.md)
 - [API_DOCUMENTATION.md](docs/API_DOCUMENTATION.md)
-- [TESTING_REPORT.md](docs/TESTING_REPORT.md) & [IMPLEMENTATION_REPORT.md](docs/IMPLEMENTATION_REPORT.md)
+- [SPEAKER_DIARIZATION.md](docs/SPEAKER_DIARIZATION.md) & [TRANSCRIPTION_ARCHITECTURE.md](docs/TRANSCRIPTION_ARCHITECTURE.md)
+- [BACKGROUND_PROCESSING.md](docs/BACKGROUND_PROCESSING.md) & [MEDIA_PROCESSING.md](docs/MEDIA_PROCESSING.md)
+- [AI_EVALUATION.md](docs/AI_EVALUATION.md) & [DATASET_CATALOG.md](docs/DATASET_CATALOG.md)
