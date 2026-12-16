@@ -151,3 +151,90 @@ export async function sendWorkspaceInviteEmail({
     };
   }
 }
+
+export async function sendPasswordResetEmail({
+  toEmail,
+  userName,
+  resetToken,
+  expiresAt,
+}) {
+  const origin = cleanEnv('FRONTEND_ORIGIN', 'http://localhost:5173').replace(/\/$/, '');
+  const resetUrl = `${origin}/reset-password?token=${encodeURIComponent(resetToken)}`;
+
+  if (!isSmtpConfigured()) {
+    return {
+      sent: false,
+      configured: false,
+      recipient: toEmail,
+      resetUrl,
+      reason:
+        'SMTP is not configured in backend/.env (set SMTP_HOST, SMTP_USER, and SMTP_PASS) to send password reset emails.',
+    };
+  }
+
+  const from = cleanEnv('SMTP_FROM') || `MeetMind 2.0 <${cleanEnv('SMTP_USER')}>`;
+  const subject = 'MeetMind 2.0 — Password reset instructions';
+  const expiryLabel = expiresAt ? new Date(expiresAt).toUTCString() : 'in 30 minutes';
+
+  const textBody = [
+    `Hello${userName ? ` ${userName}` : ''},`,
+    ``,
+    `We received a request to reset the password for your MeetMind 2.0 account (${toEmail}).`,
+    ``,
+    `Your password reset token (valid until ${expiryLabel}):`,
+    `${resetToken}`,
+    ``,
+    `Reset directly using this link:`,
+    `${resetUrl}`,
+    ``,
+    `If you did not request this reset, you can safely ignore this email.`,
+  ].join('\n');
+
+  const htmlBody = `
+    <div style="font-family:Inter,Segoe UI,Arial,sans-serif;max-width:560px;margin:0 auto;padding:24px;background:#f8fafc;color:#0f172a;">
+      <div style="background:#ffffff;border:1px solid #e2e8f0;border-radius:12px;padding:24px;">
+        <p style="margin:0 0 8px;font-size:12px;font-weight:700;letter-spacing:0.08em;color:#2563eb;text-transform:uppercase;">MeetMind 2.0 Security</p>
+        <h2 style="margin:0 0 12px;font-size:20px;color:#0f172a;">Reset your password</h2>
+        <p style="margin:0 0 16px;font-size:14px;line-height:1.6;color:#334155;">
+          Hello${userName ? ` <strong>${escapeHtml(userName)}</strong>` : ''}, use the token or button below to choose a new password for <strong>${escapeHtml(toEmail)}</strong>.
+        </p>
+        <div style="background:#f1f5f9;border:1px solid #cbd5e1;border-radius:8px;padding:12px 14px;margin:0 0 18px;">
+          <div style="font-size:11px;font-weight:700;text-transform:uppercase;color:#475569;margin-bottom:4px;">Reset Token</div>
+          <code style="font-family:Consolas,monospace;font-size:13px;word-break:break-all;color:#0f172a;">${escapeHtml(resetToken)}</code>
+        </div>
+        <a href="${escapeHtml(resetUrl)}" style="display:inline-block;background:#2563eb;color:#ffffff;text-decoration:none;font-size:14px;font-weight:600;padding:10px 18px;border-radius:8px;">
+          Reset Password
+        </a>
+        <p style="margin:18px 0 0;font-size:12px;line-height:1.5;color:#64748b;">
+          Expires ${escapeHtml(expiryLabel)}. If you did not request a password reset, ignore this email and your password will remain unchanged.
+        </p>
+      </div>
+    </div>
+  `;
+
+  try {
+    const transporter = buildTransporter();
+    const info = await transporter.sendMail({
+      from,
+      to: toEmail,
+      subject,
+      text: textBody,
+      html: htmlBody,
+    });
+    return {
+      sent: true,
+      configured: true,
+      recipient: toEmail,
+      resetUrl,
+      messageId: info.messageId || null,
+    };
+  } catch (error) {
+    return {
+      sent: false,
+      configured: true,
+      recipient: toEmail,
+      resetUrl,
+      reason: `SMTP email delivery failed: ${error.message}`,
+    };
+  }
+}

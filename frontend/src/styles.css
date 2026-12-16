@@ -51,13 +51,13 @@
   inset: 0;
   z-index: 0;
   opacity: 0;
-  transition: opacity 260ms ease;
+  transition: opacity 240ms ease;
   background-image:
-    linear-gradient(to right, var(--grid-line-color, rgba(15, 23, 42, 0.07)) 1px, transparent 1px),
-    linear-gradient(to bottom, var(--grid-line-color, rgba(15, 23, 42, 0.07)) 1px, transparent 1px);
+    linear-gradient(to right, var(--grid-line-color, rgba(15, 23, 42, 0.14)) 2px, transparent 2px),
+    linear-gradient(to bottom, var(--grid-line-color, rgba(15, 23, 42, 0.14)) 2px, transparent 2px);
   background-size: 40px 40px;
-  -webkit-mask-image: radial-gradient(360px circle at var(--gx, 50%) var(--gy, 40%), #000 0%, rgba(0, 0, 0, 0.55) 45%, transparent 82%);
-  mask-image: radial-gradient(360px circle at var(--gx, 50%) var(--gy, 40%), #000 0%, rgba(0, 0, 0, 0.55) 45%, transparent 82%);
+  -webkit-mask-image: radial-gradient(420px circle at var(--gx, 50%) var(--gy, 40%), #000 0%, rgba(0, 0, 0, 0.72) 52%, transparent 86%);
+  mask-image: radial-gradient(420px circle at var(--gx, 50%) var(--gy, 40%), #000 0%, rgba(0, 0, 0, 0.72) 52%, transparent 86%);
 }
 
 .hover-grid-surface:hover > .hover-grid-overlay {

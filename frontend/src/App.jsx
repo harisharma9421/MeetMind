@@ -50,6 +50,8 @@ function AppRoutes() {
       <Route path="/landing" element={<LandingPage />} />
       <Route path="/login" element={user ? <Navigate to="/" replace /> : <AuthPage mode="login" />} />
       <Route path="/register" element={user ? <Navigate to="/" replace /> : <AuthPage mode="register" />} />
+      <Route path="/forgot-password" element={user ? <Navigate to="/" replace /> : <AuthPage mode="forgot" />} />
+      <Route path="/reset-password" element={user ? <Navigate to="/" replace /> : <AuthPage mode="reset" />} />
       <Route
         path="*"
         element={

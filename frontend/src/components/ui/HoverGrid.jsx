@@ -24,7 +24,7 @@ export function HoverGrid({
       style={{
         '--gx': pos.x,
         '--gy': pos.y,
-        '--grid-line-color': dark ? 'rgba(148, 163, 184, 0.16)' : 'rgba(15, 23, 42, 0.075)',
+        '--grid-line-color': dark ? 'rgba(148, 163, 184, 0.28)' : 'rgba(15, 23, 42, 0.14)',
       }}
       className={`hover-grid-surface ${className}`}
     >

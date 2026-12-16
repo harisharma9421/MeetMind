@@ -1,11 +1,13 @@
 import { useEffect, useState } from 'react';
 import { Link, useNavigate, useSearchParams } from 'react-router-dom';
 import {
+  ArrowLeft,
   ArrowRight,
   AudioLines,
   CheckCircle2,
   Eye,
   EyeOff,
+  KeyRound,
   MailCheck,
   ShieldCheck,
   Sparkles,
@@ -18,26 +20,44 @@ import { FormField, inputClassName } from '../components/ui/FormField';
 import { HoverGrid } from '../components/ui/HoverGrid';
 
 export function AuthPage({ mode = 'login' }) {
-  const [isRegister, setIsRegister] = useState(mode === 'register');
+  const [searchParams] = useSearchParams();
+  const initialToken = searchParams.get('token') || searchParams.get('reset') || '';
+  const [view, setView] = useState(() => (initialToken || mode === 'reset' ? 'reset' : mode));
   const [showPassword, setShowPassword] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
+  const [notice, setNotice] = useState('');
+  const [resetToken, setResetToken] = useState(initialToken);
   const { signIn } = useAuth();
   const navigate = useNavigate();
-  const [searchParams] = useSearchParams();
+
   const rawRedirect = searchParams.get('redirect') || '';
   const safeRedirect = rawRedirect.startsWith('/') && !rawRedirect.startsWith('//') ? rawRedirect : '';
   const hasInviteRedirect = safeRedirect.includes('invite=');
 
   useEffect(() => {
-    setIsRegister(mode === 'register');
+    const t = searchParams.get('token') || searchParams.get('reset') || '';
+    if (t) {
+      setResetToken(t);
+      setView('reset');
+    } else {
+      setView(mode);
+    }
     setError('');
-  }, [mode]);
+  }, [mode, searchParams]);
 
-  async function handleSubmit(event) {
+  function switchView(next) {
+    setView(next);
+    setError('');
+    setNotice('');
+  }
+
+  async function handleAuthSubmit(event) {
     event.preventDefault();
     setBusy(true);
     setError('');
+    setNotice('');
+    const isRegister = view === 'register';
     const payload = Object.fromEntries(new FormData(event.currentTarget).entries());
     try {
       const { data } = await api.post(`/auth/${isRegister ? 'register' : 'login'}`, payload);
@@ -51,9 +71,59 @@ export function AuthPage({ mode = 'login' }) {
     }
   }
 
+  async function handleForgotSubmit(event) {
+    event.preventDefault();
+    setBusy(true);
+    setError('');
+    setNotice('');
+    const email = new FormData(event.currentTarget).get('email');
+    try {
+      const { data } = await api.post('/auth/forgot-password', { email });
+      if (data.emailDelivery && data.emailDelivery.configured === false) {
+        setError(data.message);
+      } else {
+        setNotice(data.message || 'Check your inbox for password reset instructions.');
+      }
+    } catch (err) {
+      setError(messageOf(err));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function handleResetSubmit(event) {
+    event.preventDefault();
+    setBusy(true);
+    setError('');
+    setNotice('');
+    const form = new FormData(event.currentTarget);
+    const password = String(form.get('password') || '');
+    const confirmPassword = String(form.get('confirmPassword') || '');
+    if (password !== confirmPassword) {
+      setBusy(false);
+      setError('Passwords do not match.');
+      return;
+    }
+    try {
+      const { data } = await api.post('/auth/reset-password', {
+        token: resetToken.trim(),
+        password,
+      });
+      setResetToken('');
+      setView('login');
+      setNotice(data.message || 'Password updated. Sign in with your new password.');
+    } catch (err) {
+      setError(messageOf(err));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  const isAuthMode = view === 'login' || view === 'register';
+
   return (
     <main className="min-h-screen grid grid-cols-1 lg:grid-cols-12 bg-white">
-      {/* Left Enterprise Brand Showcase with Hover-Only Architectural Grid */}
+      {/* Left Enterprise Brand Showcase with Bold Hover-Only Architectural Grid */}
       <HoverGrid
         as="section"
         dark
@@ -118,7 +188,7 @@ export function AuthPage({ mode = 'login' }) {
         </div>
       </HoverGrid>
 
-      {/* Right Auth Form Panel with Hover-Only Architectural Grid */}
+      {/* Right Auth Form Panel with Bold Hover-Only Architectural Grid */}
       <HoverGrid
         as="section"
         className="lg:col-span-7 flex flex-col justify-center items-center p-6 sm:p-12 bg-slate-50/60"
@@ -137,46 +207,53 @@ export function AuthPage({ mode = 'login' }) {
           </div>
 
           <div className="bg-white rounded-2xl border border-slate-200/90 shadow-xl shadow-slate-900/5 p-7 sm:p-8">
-            {/* Clean Mode Switcher */}
-            <div className="grid grid-cols-2 p-1 rounded-xl bg-slate-100 border border-slate-200/70 mb-6">
+            {isAuthMode ? (
+              <div className="grid grid-cols-2 p-1 rounded-xl bg-slate-100 border border-slate-200/70 mb-6">
+                <button
+                  type="button"
+                  onClick={() => switchView('login')}
+                  className={`py-2 rounded-lg text-xs font-bold transition-all cursor-pointer ${
+                    view === 'login' ? 'bg-white text-slate-950 shadow-xs' : 'text-slate-500 hover:text-slate-800'
+                  }`}
+                >
+                  Sign in
+                </button>
+                <button
+                  type="button"
+                  onClick={() => switchView('register')}
+                  className={`py-2 rounded-lg text-xs font-bold transition-all cursor-pointer ${
+                    view === 'register' ? 'bg-white text-slate-950 shadow-xs' : 'text-slate-500 hover:text-slate-800'
+                  }`}
+                >
+                  Create account
+                </button>
+              </div>
+            ) : (
               <button
                 type="button"
-                onClick={() => {
-                  setIsRegister(false);
-                  setError('');
-                }}
-                className={`py-2 rounded-lg text-xs font-bold transition-all cursor-pointer ${
-                  !isRegister ? 'bg-white text-slate-950 shadow-xs' : 'text-slate-500 hover:text-slate-800'
-                }`}
+                onClick={() => switchView('login')}
+                className="inline-flex items-center gap-1.5 text-xs font-semibold text-slate-600 hover:text-slate-900 mb-5 cursor-pointer"
               >
-                Sign in
+                <ArrowLeft size={14} /> Back to Sign in
               </button>
-              <button
-                type="button"
-                onClick={() => {
-                  setIsRegister(true);
-                  setError('');
-                }}
-                className={`py-2 rounded-lg text-xs font-bold transition-all cursor-pointer ${
-                  isRegister ? 'bg-white text-slate-950 shadow-xs' : 'text-slate-500 hover:text-slate-800'
-                }`}
-              >
-                Create account
-              </button>
-            </div>
+            )}
 
             <div className="mb-5">
               <h2 className="font-headline text-2xl font-extrabold text-slate-950">
-                {isRegister ? 'Create your workspace account' : 'Sign in to MeetMind'}
+                {view === 'register' && 'Create your workspace account'}
+                {view === 'login' && 'Sign in to MeetMind'}
+                {view === 'forgot' && 'Forgot your password?'}
+                {view === 'reset' && 'Set a new password'}
               </h2>
               <p className="text-xs text-slate-500 mt-1">
-                {isRegister
-                  ? 'A personal workspace is provisioned automatically on sign up.'
-                  : 'Enter your work email and password to continue.'}
+                {view === 'register' && 'A personal workspace is provisioned automatically on sign up.'}
+                {view === 'login' && 'Enter your work email and password to continue.'}
+                {view === 'forgot' && 'Enter your account email and we will send a password reset token.'}
+                {view === 'reset' && 'Paste the reset token from your email and choose a new password.'}
               </p>
             </div>
 
-            {hasInviteRedirect && (
+            {hasInviteRedirect && isAuthMode && (
               <div className="mb-4 rounded-xl border border-blue-200 bg-blue-50 px-3.5 py-2.5 flex items-start gap-2.5 text-xs text-blue-900">
                 <MailCheck size={16} className="text-blue-600 shrink-0 mt-0.5" />
                 <span>
@@ -185,60 +262,162 @@ export function AuthPage({ mode = 'login' }) {
               </div>
             )}
 
+            {notice && (
+              <div className="mb-4 rounded-xl border border-emerald-200 bg-emerald-50 px-3.5 py-2.5 flex items-start gap-2.5 text-xs text-emerald-900">
+                <CheckCircle2 size={16} className="text-emerald-600 shrink-0 mt-0.5" />
+                <span>{notice}</span>
+              </div>
+            )}
+
             <ErrorState error={error} />
 
-            <form onSubmit={handleSubmit} className="space-y-4">
-              {isRegister && (
-                <FormField label="Full name">
+            {isAuthMode && (
+              <form onSubmit={handleAuthSubmit} className="space-y-4">
+                {view === 'register' && (
+                  <FormField label="Full name">
+                    <input
+                      name="name"
+                      autoComplete="name"
+                      placeholder="e.g. Jordan Lee"
+                      required
+                      minLength={2}
+                      className={inputClassName}
+                    />
+                  </FormField>
+                )}
+
+                <FormField label="Work email">
                   <input
-                    name="name"
-                    autoComplete="name"
-                    placeholder="e.g. Jordan Lee"
+                    name="email"
+                    type="email"
+                    autoComplete="email"
+                    placeholder="you@company.com"
                     required
-                    minLength={2}
                     className={inputClassName}
                   />
                 </FormField>
-              )}
 
-              <FormField label="Work email">
-                <input
-                  name="email"
-                  type="email"
-                  autoComplete="email"
-                  placeholder="you@company.com"
-                  required
-                  className={inputClassName}
-                />
-              </FormField>
+                <div>
+                  <div className="flex items-center justify-between mb-1.5">
+                    <label className="block text-xs font-semibold text-slate-700">Password</label>
+                    {view === 'login' && (
+                      <button
+                        type="button"
+                        onClick={() => switchView('forgot')}
+                        className="text-[11px] font-semibold text-blue-600 hover:text-blue-700 cursor-pointer"
+                      >
+                        Forgot password?
+                      </button>
+                    )}
+                  </div>
+                  <div className="relative">
+                    <input
+                      name="password"
+                      type={showPassword ? 'text' : 'password'}
+                      autoComplete={view === 'register' ? 'new-password' : 'current-password'}
+                      placeholder="At least 8 characters"
+                      required
+                      minLength={8}
+                      className={`${inputClassName} pr-10`}
+                    />
+                    <button
+                      type="button"
+                      onClick={() => setShowPassword((v) => !v)}
+                      aria-label={showPassword ? 'Hide password' : 'Show password'}
+                      className="absolute right-2.5 top-1/2 -translate-y-1/2 p-1 text-slate-400 hover:text-slate-700 cursor-pointer"
+                    >
+                      {showPassword ? <EyeOff size={15} /> : <Eye size={15} />}
+                    </button>
+                  </div>
+                </div>
 
-              <FormField label="Password">
-                <div className="relative">
+                <Button type="submit" size="lg" loading={busy} className="w-full bg-blue-600 hover:bg-blue-700">
+                  {view === 'register' ? 'Create account' : 'Sign in'}
+                  <ArrowRight size={16} />
+                </Button>
+              </form>
+            )}
+
+            {view === 'forgot' && (
+              <form onSubmit={handleForgotSubmit} className="space-y-4">
+                <FormField label="Account email">
                   <input
-                    name="password"
-                    type={showPassword ? 'text' : 'password'}
-                    autoComplete={isRegister ? 'new-password' : 'current-password'}
-                    placeholder="At least 8 characters"
+                    name="email"
+                    type="email"
+                    autoComplete="email"
+                    placeholder="you@company.com"
                     required
-                    minLength={8}
-                    className={`${inputClassName} pr-10`}
+                    className={inputClassName}
                   />
+                </FormField>
+                <Button type="submit" size="lg" loading={busy} className="w-full bg-blue-600 hover:bg-blue-700">
+                  Send reset instructions <ArrowRight size={16} />
+                </Button>
+                <div className="text-center pt-1">
                   <button
                     type="button"
-                    onClick={() => setShowPassword((v) => !v)}
-                    aria-label={showPassword ? 'Hide password' : 'Show password'}
-                    className="absolute right-2.5 top-1/2 -translate-y-1/2 p-1 text-slate-400 hover:text-slate-700 cursor-pointer"
+                    onClick={() => switchView('reset')}
+                    className="inline-flex items-center gap-1.5 text-xs font-semibold text-blue-600 hover:text-blue-700 cursor-pointer"
                   >
-                    {showPassword ? <EyeOff size={15} /> : <Eye size={15} />}
+                    <KeyRound size={13} /> Already have a reset token? Enter it
                   </button>
                 </div>
-              </FormField>
+              </form>
+            )}
 
-              <Button type="submit" size="lg" loading={busy} className="w-full bg-blue-600 hover:bg-blue-700">
-                {isRegister ? 'Create account' : 'Sign in'}
-                <ArrowRight size={16} />
-              </Button>
-            </form>
+            {view === 'reset' && (
+              <form onSubmit={handleResetSubmit} className="space-y-4">
+                <FormField label="Reset token">
+                  <input
+                    name="token"
+                    value={resetToken}
+                    onChange={(e) => setResetToken(e.target.value)}
+                    placeholder="Paste reset token or reset URL"
+                    required
+                    minLength={12}
+                    className={inputClassName}
+                  />
+                </FormField>
+
+                <FormField label="New password">
+                  <div className="relative">
+                    <input
+                      name="password"
+                      type={showPassword ? 'text' : 'password'}
+                      autoComplete="new-password"
+                      placeholder="At least 8 characters"
+                      required
+                      minLength={8}
+                      className={`${inputClassName} pr-10`}
+                    />
+                    <button
+                      type="button"
+                      onClick={() => setShowPassword((v) => !v)}
+                      aria-label={showPassword ? 'Hide password' : 'Show password'}
+                      className="absolute right-2.5 top-1/2 -translate-y-1/2 p-1 text-slate-400 hover:text-slate-700 cursor-pointer"
+                    >
+                      {showPassword ? <EyeOff size={15} /> : <Eye size={15} />}
+                    </button>
+                  </div>
+                </FormField>
+
+                <FormField label="Confirm new password">
+                  <input
+                    name="confirmPassword"
+                    type={showPassword ? 'text' : 'password'}
+                    autoComplete="new-password"
+                    placeholder="Repeat new password"
+                    required
+                    minLength={8}
+                    className={inputClassName}
+                  />
+                </FormField>
+
+                <Button type="submit" size="lg" loading={busy} className="w-full bg-blue-600 hover:bg-blue-700">
+                  Update password <ArrowRight size={16} />
+                </Button>
+              </form>
+            )}
 
             <div className="mt-5 pt-4 border-t border-slate-100 flex items-center justify-between text-[11px] text-slate-500">
               <Link to="/landing" className="hover:text-slate-800 font-medium">
