@@ -181,3 +181,28 @@ def test_compress_endpoint_streams_lossless_flac(tmp_path: Path):
         assert decoded.duration_seconds == pytest.approx(2.0, abs=0.05)
     finally:
         settings.internal_api_key = orig_key
+
+
+def test_long_recording_skips_stage1_and_compresses_in_single_pass(tmp_path: Path, monkeypatch):
+    src = tmp_path / "stereo_tone.wav"
+    sr = 44100
+    t = np.linspace(0, 4.0, sr * 4, endpoint=False)
+    tone = (np.sin(2 * np.pi * 440 * t) * 14000).astype(np.int16)
+    wavfile.write(str(src), sr, np.column_stack([tone, tone]))
+
+    from app.services import media_compressor as mc
+
+    calls: list[tuple[int, int]] = []
+    real_transcode = mc._transcode_stream_to_flac
+
+    def spy_transcode(*args, **kwargs):
+        calls.append((kwargs["target_rate"], kwargs["target_channels"]))
+        return real_transcode(*args, **kwargs)
+
+    monkeypatch.setattr(mc, "_transcode_stream_to_flac", spy_transcode)
+    # Estimated native 44.1kHz stereo FLAC (~317 KB) > 0.85 * 0.25 MB (~223 KB) -> skips directly to 16k mono.
+    res = mc.compress_media_if_needed(src, target_max_mb=0.25, output_dir=tmp_path)
+    assert res.compressed is True
+    assert res.strategy == "lossless_flac_16k_mono"
+    assert res.duration_seconds == pytest.approx(4.0, abs=0.05)
+    assert calls == [(16000, 1)]

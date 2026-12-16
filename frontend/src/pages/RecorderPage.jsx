@@ -4,6 +4,7 @@ import {
   ArrowRight,
   CheckCheck,
   FileAudio,
+  LoaderCircle,
   Mic,
   Mic2,
   Pause,
@@ -54,6 +55,8 @@ export function RecorderPage() {
   const [previewUrl, setPreviewUrl] = useState('');
   const [dragging, setDragging] = useState(false);
   const [progress, setProgress] = useState(0);
+  const [uploadStage, setUploadStage] = useState('');
+  const pendingMeetingIdRef = useRef(null);
 
   const [qualityMode, setQualityMode] = useState('balanced');
   const [whisperModel, setWhisperModel] = useState('');
@@ -203,8 +206,22 @@ export function RecorderPage() {
       return;
     }
     setError('');
+    pendingMeetingIdRef.current = null;
     attachFile(next || null);
   }
+
+  const stageLabel =
+    uploadStage === 'creating'
+      ? 'Creating meeting record...'
+      : uploadStage === 'uploading'
+        ? `Uploading recording (${progress}%)...`
+        : uploadStage === 'compressing'
+          ? 'Compressing >100 MB recording losslessly to FLAC (zero speech data loss)...'
+          : uploadStage === 'saving'
+            ? 'Validating and saving recording on server...'
+            : uploadStage === 'queuing'
+              ? 'Starting background transcription job...'
+              : '';
 
   async function submit(event) {
     event.preventDefault();
@@ -215,6 +232,7 @@ export function RecorderPage() {
     setBusy(true);
     setError('');
     setProgress(0);
+    setUploadStage('creating');
     const form = new FormData(event.currentTarget);
     const body = {
       title: form.get('title'),
@@ -229,13 +247,24 @@ export function RecorderPage() {
     };
 
     try {
-      const { data } = await api.post('/meetings', body);
-      const meetingId = data.meeting.id;
+      let meetingId = pendingMeetingIdRef.current;
+      if (!meetingId) {
+        const { data } = await api.post('/meetings', body);
+        meetingId = data.meeting.id;
+        pendingMeetingIdRef.current = meetingId;
+      }
       if (file) {
+        setUploadStage('uploading');
         const upload = new FormData();
         upload.append('file', file);
         const uploadRes = await api.post(`/meetings/${meetingId}/upload`, upload, {
-          onUploadProgress: (ev) => setProgress(ev.total ? Math.round((ev.loaded * 100) / ev.total) : 0),
+          onUploadProgress: (ev) => {
+            const pct = ev.total ? Math.round((ev.loaded * 100) / ev.total) : 0;
+            setProgress(pct);
+            if (pct >= 100) {
+              setUploadStage(file.size > 100 * 1024 * 1024 ? 'compressing' : 'saving');
+            }
+          },
         });
         const comp = uploadRes?.data?.compression;
         if (comp?.compressed) {
@@ -244,6 +273,7 @@ export function RecorderPage() {
           toast?.success(`Losslessly compressed ${origMb} MB -> ${compMb} MB (${String(comp.codec || 'flac').toUpperCase()}, zero data loss).`);
         }
         if (!String(body.transcript || '').trim()) {
+          setUploadStage('queuing');
           const transcribePayload = {
             qualityMode,
             model: whisperModel || undefined,
@@ -276,11 +306,13 @@ export function RecorderPage() {
           }
         }
       }
+      pendingMeetingIdRef.current = null;
       toast?.success('Meeting created.');
       navigate(`/meeting/${meetingId}`);
     } catch (err) {
       setError(messageOf(err));
       setBusy(false);
+      setUploadStage('');
     }
   }
 
@@ -553,19 +585,34 @@ export function RecorderPage() {
               </div>
             )}
 
-            {busy && file && (
-              <div className="space-y-1.5">
-                <div className="flex justify-between text-xs text-slate-600">
-                  <span>
-                    {progress >= 100 && file.size > 100 * 1024 * 1024
-                      ? 'Compressing recording losslessly to FLAC (zero speech data loss)...'
-                      : 'Uploading recording'}
+            {busy && (
+              <div
+                role="status"
+                aria-live="polite"
+                className="rounded-xl border border-indigo-200 bg-indigo-50/70 p-4 space-y-2"
+              >
+                <div className="flex items-center justify-between gap-3 text-xs font-semibold text-indigo-950">
+                  <span className="flex items-center gap-2">
+                    <LoaderCircle size={15} className="animate-spin text-indigo-600 shrink-0" />
+                    <span>{stageLabel || 'Processing recording...'}</span>
                   </span>
-                  <strong className="font-mono-metric text-indigo-600">{progress}%</strong>
+                  {file && (
+                    <strong className="font-mono-metric text-indigo-700 shrink-0">
+                      {progress < 100 ? `${progress}%` : 'Processing'}
+                    </strong>
+                  )}
                 </div>
-                <div className="h-1.5 rounded-full bg-slate-100 overflow-hidden">
-                  <div className="h-full bg-indigo-600 transition-all" style={{ width: `${progress}%` }} />
+                <div className="h-2 rounded-full bg-indigo-100 overflow-hidden">
+                  <div
+                    className={`h-full rounded-full bg-indigo-600 transition-all duration-300 ${
+                      progress >= 100 ? 'animate-pulse' : ''
+                    }`}
+                    style={{ width: file ? `${Math.max(progress, 4)}%` : '100%' }}
+                  />
                 </div>
+                <p className="text-[11px] text-indigo-800/80">
+                  Keep this tab open until upload and lossless compression finish.
+                </p>
               </div>
             )}
 
@@ -593,10 +640,20 @@ export function RecorderPage() {
             </span>
           </label>
 
-          <Button type="submit" size="lg" loading={busy} disabled={!canEdit || recording}>
-            {busy && file && progress < 100 ? 'Uploading...' : 'Create meeting'}
-            <ArrowRight size={16} />
-          </Button>
+          <div className="flex flex-wrap items-center gap-4">
+            <Button type="submit" size="lg" loading={busy} disabled={!canEdit || recording}>
+              {busy ? (stageLabel || 'Uploading...') : 'Create meeting'}
+              <ArrowRight size={16} />
+            </Button>
+            {busy && (
+              <span className="inline-flex items-center gap-2 text-xs font-medium text-indigo-700">
+                <LoaderCircle size={14} className="animate-spin shrink-0" />
+                {file && progress < 100
+                  ? `Uploading ${(file.size / (1024 * 1024)).toFixed(1)} MB (${progress}%) — do not close this tab`
+                  : 'Waiting for server compression & upload confirmation...'}
+              </span>
+            )}
+          </div>
         </div>
 
         <Card className="lg:col-span-4 p-6 lg:sticky lg:top-24 space-y-4">

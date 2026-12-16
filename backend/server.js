@@ -68,7 +68,7 @@ app.use(errorHandler);
 
 const port = Number(process.env.PORT) || 5000;
 
-app.listen(port, async () => {
+const server = app.listen(port, async () => {
   console.log(`MeetMind API listening on http://localhost:${port}`);
   try {
     await pool.query('SELECT 1');
@@ -82,3 +82,8 @@ app.listen(port, async () => {
     console.error(error.message);
   }
 });
+
+// Allow long uploads and lossless compression of 1-hour+ recordings without Node dropping the socket.
+server.requestTimeout = 30 * 60 * 1000;
+server.headersTimeout = 5 * 60 * 1000;
+server.keepAliveTimeout = 65 * 1000;

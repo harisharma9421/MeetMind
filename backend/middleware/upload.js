@@ -19,14 +19,19 @@ export const ALLOWED_MEDIA_EXTENSIONS = new Set([
 
 const ALLOWED_DETECTED_MIMES = new Set([
   'audio/mpeg',
+  'audio/mpeg3',
+  'audio/x-mpeg-3',
   'audio/wav',
   'audio/x-wav',
   'audio/vnd.wave',
   'video/mp4',
+  'video/quicktime',
+  'application/mp4',
   'audio/mp4',
   'audio/x-m4a',
   'audio/m4a',
   'video/webm',
+  'video/x-matroska',
   'audio/webm',
   'audio/ogg',
   'video/ogg',
@@ -35,6 +40,7 @@ const ALLOWED_DETECTED_MIMES = new Set([
   'audio/x-flac',
   'audio/aac',
   'audio/x-aac',
+  'audio/x-hx-aac-adts',
 ]);
 
 const storage = multer.diskStorage({

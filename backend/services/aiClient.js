@@ -56,9 +56,9 @@ async function request(path, { method = 'GET', body, timeoutMs = 120000 } = {}) 
 }
 
 export async function transcribeFile(filePath, filename, options = {}) {
-  const buffer = await fs.readFile(filePath);
+  const fileBlob = await openAsBlob(filePath);
   const form = new FormData();
-  form.append('file', new Blob([buffer]), filename || 'recording.wav');
+  form.append('file', fileBlob, filename || path.basename(filePath) || 'recording.wav');
   if (options.qualityMode) form.append('quality_mode', options.qualityMode);
   if (options.model) form.append('model', options.model);
   if (options.language) form.append('language', options.language);
@@ -79,9 +79,9 @@ export async function transcribeFileStream(
   options = {},
   { onProgress, abortSignal } = {},
 ) {
-  const buffer = await fs.readFile(filePath);
+  const fileBlob = await openAsBlob(filePath);
   const form = new FormData();
-  form.append('file', new Blob([buffer]), filename || 'recording.wav');
+  form.append('file', fileBlob, filename || path.basename(filePath) || 'recording.wav');
   if (options.qualityMode) form.append('quality_mode', options.qualityMode);
   if (options.model) form.append('model', options.model);
   if (options.language) form.append('language', options.language);
@@ -255,9 +255,9 @@ export async function diarizeFile(
   filename,
   { expectedSpeakers, speakerMode, minSpeakers, maxSpeakers } = {},
 ) {
-  const buffer = await fs.readFile(filePath);
+  const fileBlob = await openAsBlob(filePath);
   const form = new FormData();
-  form.append('file', new Blob([buffer]), filename || 'recording.wav');
+  form.append('file', fileBlob, filename || path.basename(filePath) || 'recording.wav');
   if (speakerMode) form.append('speaker_mode', String(speakerMode));
   if (expectedSpeakers) form.append('expected_speakers', String(expectedSpeakers));
   if (minSpeakers) form.append('min_speakers', String(minSpeakers));
