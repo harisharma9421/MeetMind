@@ -23,8 +23,8 @@ Authentication: `Authorization: Bearer <JWT>` and optional `x-workspace-id: <UUI
 - `GET /api/meetings/:id` — Returns `{ meeting, participants, transcript, summary, actionItems, speakers, segments, speakerParticipation, jobs }`
 - `PUT /api/meetings/:id`, `DELETE /api/meetings/:id`
 - `POST /api/meetings/:id/upload` — Multipart upload (`.wav`, `.mp3`, `.mp4`, `.m4a`, `.webm`, `.ogg`, `.flac`, `.aac`, magic-byte verified; files `> 100 MB` up to `MAX_RAW_UPLOAD_MB` / `1024 MB` are automatically compressed losslessly to FLAC via `/ai/compress` with zero speech data loss before storage)
-- `POST /api/meetings/:id/transcribe` — `{ qualityMode?: 'fast'|'balanced'|'high_accuracy', model?, language?, engine?, diarize?, speakerMode?: 'auto'|'single'|'multi', expectedSpeakers?, minSpeakers?, maxSpeakers?, wordTimestamps? }` -> `202` queued/streaming job
-- `POST /api/meetings/:id/diarize` — `{ speakerMode?: 'auto'|'single'|'multi', expectedSpeakers?, minSpeakers?, maxSpeakers? }` -> `202` independent speaker diarization / retry job without re-running Whisper
+- `POST /api/meetings/:id/transcribe` — `{ qualityMode?: 'fast'|'balanced'|'high_accuracy', model?, language?, engine?, diarize?, speakerMode?: 'auto'|'single'|'exact'|'range'|'multi', expectedSpeakers?, minSpeakers?, maxSpeakers?, wordTimestamps? }` -> `202` queued/streaming job
+- `POST /api/meetings/:id/diarize` — `{ speakerMode?: 'auto'|'single'|'exact'|'range'|'multi', expectedSpeakers?, minSpeakers?, maxSpeakers? }` -> `202` independent speaker diarization / retry job without re-running Whisper
 - `POST /api/meetings/:id/speakers/merge` — `{ targetSpeakerId, sourceSpeakerIds }` -> merges speakers across segments, transcript & RAG index
 - `GET /api/meetings/:id/action-items/suggestions` — List unapproved AI suggestions & drafts for meeting
 - `POST /api/meetings/:id/action-items/drafts` — Idempotently convert AI suggestions to editable drafts without publishing to Kanban
@@ -44,6 +44,7 @@ Authentication: `Authorization: Bearer <JWT>` and optional `x-workspace-id: <UUI
 - `GET /api/jobs/:jobId/events` — Authenticated SSE job progress stream
 - `POST /api/jobs/:jobId/cancel` — Cooperative cancellation (`Member+`)
 - `POST /api/jobs/:jobId/retry` — Re-queue failed/cancelled job (`Member+`)
+- `POST /api/jobs/:jobId/resume` — Resume paused (`paused` / quota-paused) job using saved PostgreSQL chunk checkpoints (`Member+`)
 
 ## 5. Action Items, Draft Approval, Kanban & Assistant (`/api/action-items`, `/api/assistant`)
 - `GET /api/action-items` — Returns strictly `approval_status = 'approved'` tasks (`?status=backlog|doing|review|done&priority=&assignee=&meetingId=&due=overdue|today|upcoming|unscheduled&search=`)
@@ -61,11 +62,12 @@ Authentication: `Authorization: Bearer <JWT>` and optional `x-workspace-id: <UUI
 - `GET /api/datasets` — Inspect catalogued datasets, download manifests, SHA-256 checksums, and subset stats
 
 ## 7. FastAPI Internal Endpoints (`127.0.0.1:8000`)
-- `GET /health` — Media decoder, Faster-Whisper/Transformers `modelState`, hardware telemetry, Diarization, Groq & DB status
+- `GET /health` — Media decoder, Faster-Whisper/Transformers `modelState`, hardware telemetry, WeSpeaker/Pyannote Diarization, Groq rate-limit/usage `groq` snapshot & DB status
 - `POST /ai/transcribe` — Decodes via PyAV/SciPy + Faster-Whisper/Transformers + optional diarization
 - `POST /ai/transcribe/stream` — Streaming NDJSON (`type: progress|result|cancelled|error|heartbeat`) emitting per-segment progress, ETA, and partial segments
 - `POST /ai/compress` — Losslessly compresses media exceeding `target_max_mb` (default `100 MB`) to FLAC (`lossless_flac_native` or `16 kHz` mono `lossless_flac_16k_mono` fallback) without dropping speech data; streams temp uploads and returns FLAC binary + compression metadata headers
-- `POST /ai/diarize` — Standalone diarization endpoint
-- `POST /ai/summarize` — Groq/LangChain structured intelligence
+- `POST /ai/diarize` — Standalone diarization endpoint (`auto`, `single`, `exact`, `range`)
+- `POST /ai/summarize` — Token-aware single-shot or checkpointed Map-Reduce Groq/LangChain structured intelligence (`200`), or `503`/`429` (`code="daily_quota_exhausted"` on TPD limit)
+- `POST /ai/summarize/stream` — Streaming NDJSON (`progress`, `paused`, `cancelled`, `result`, `error`, `heartbeat`) reporting chunk completion, cached checkpoint hits, and Groq capacity countdowns
 - `POST /ai/index`, `DELETE /ai/index`, `POST /ai/assistant/chat`
 - `POST /ai/evaluate` — Executes `evaluation/scripts/run_benchmarks.py` suites & persists metrics

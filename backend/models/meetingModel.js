@@ -4,6 +4,7 @@ import { query, withTransaction } from '../config/db.js';
 const MEETING_COLUMNS = `
   id, user_id, workspace_id, project_id, title, meeting_date, audio_url, original_filename, source_type,
   processing_status, processing_error, index_error, consent_acknowledged, language, duration_seconds,
+  diarization_mode, expected_speakers, min_speakers, max_speakers, diarization_status, diarization_error, speaker_count_raw,
   created_at, updated_at
 `;
 
@@ -266,22 +267,26 @@ export async function saveAnalysis(meetingId, analysis, actionItems) {
     );
     const segments = segRes.rows || [];
 
-    const enrichedSuggestions = (actionItems || []).map((item) => {
-      const suggestionKey = buildSuggestionKey(item.taskDescription);
-      const match = findBestSupportingSegment(segments, item.taskDescription, item.assignedTo);
-      return {
-        suggestionKey,
-        title: String(item.taskDescription || '').slice(0, 160),
-        taskDescription: item.taskDescription,
-        assignedTo: item.assignedTo || 'Not specified',
-        deadline: item.deadline || 'Not specified',
-        deadlineDate: item.deadlineDate || null,
-        priority: item.priority || 'Not specified',
-        evidenceSegmentIds: match ? [match.id] : [],
-        evidenceQuote: match ? match.text : null,
-        startMs: match ? match.start_ms : null,
-      };
-    });
+    const enrichedSuggestions = (actionItems || [])
+      .map((item) => {
+        const taskDesc = String(item.taskDescription || item.task || '').trim();
+        if (!taskDesc) return null;
+        const suggestionKey = buildSuggestionKey(taskDesc);
+        const match = findBestSupportingSegment(segments, taskDesc, item.assignedTo);
+        return {
+          suggestionKey,
+          title: taskDesc.slice(0, 160),
+          taskDescription: taskDesc,
+          assignedTo: item.assignedTo || 'Not specified',
+          deadline: item.deadline || 'Not specified',
+          deadlineDate: item.deadlineDate || null,
+          priority: item.priority || 'Not specified',
+          evidenceSegmentIds: match ? [match.id] : [],
+          evidenceQuote: match ? match.text : null,
+          startMs: match ? match.start_ms : null,
+        };
+      })
+      .filter(Boolean);
 
     const verRes = await client.query(
       `SELECT COALESCE(MAX(version), 0)::int AS max_ver FROM summaries WHERE meeting_id = $1`,
@@ -621,7 +626,49 @@ async function syncFullTranscriptFromSegments(client, meetingId) {
   );
 }
 
-export async function applySpeakerTurns(meetingId, turns = []) {
+export async function updateDiarizationState(
+  meetingId,
+  {
+    speakerMode = undefined,
+    expectedSpeakers = undefined,
+    minSpeakers = undefined,
+    maxSpeakers = undefined,
+    status = undefined,
+    error = undefined,
+    speakerCountRaw = undefined,
+  } = {},
+) {
+  const result = await query(
+    `UPDATE meetings
+     SET diarization_mode = COALESCE($1, diarization_mode),
+         expected_speakers = CASE WHEN $2::boolean THEN $3 ELSE expected_speakers END,
+         min_speakers = CASE WHEN $4::boolean THEN $5 ELSE min_speakers END,
+         max_speakers = CASE WHEN $6::boolean THEN $7 ELSE max_speakers END,
+         diarization_status = COALESCE($8, diarization_status),
+         diarization_error = CASE WHEN $9::boolean THEN $10 ELSE diarization_error END,
+         speaker_count_raw = COALESCE($11, speaker_count_raw),
+         updated_at = NOW()
+     WHERE id = $12
+     RETURNING ${MEETING_COLUMNS}`,
+    [
+      speakerMode ?? null,
+      expectedSpeakers !== undefined,
+      expectedSpeakers ?? null,
+      minSpeakers !== undefined,
+      minSpeakers ?? null,
+      maxSpeakers !== undefined,
+      maxSpeakers ?? null,
+      status ?? null,
+      error !== undefined,
+      error ?? null,
+      speakerCountRaw ?? null,
+      meetingId,
+    ],
+  );
+  return result.rows[0] || null;
+}
+
+export async function applySpeakerTurns(meetingId, turns = [], meta = {}) {
   if (!Array.isArray(turns) || !turns.length) {
     return { updatedCount: 0, speakerCount: 0 };
   }
@@ -663,15 +710,24 @@ export async function applySpeakerTurns(meetingId, turns = []) {
 
     let updatedCount = 0;
     for (const seg of segRes.rows) {
-      let bestKey = null;
-      let bestOverlap = 0;
+      // Accumulate total overlapping ms per speaker across all turns within the segment
+      const overlapByKey = new Map();
       for (const turn of normalizedTurns) {
         const overlap = Math.min(seg.end_ms, turn.endMs) - Math.max(seg.start_ms, turn.startMs);
-        if (overlap > bestOverlap) {
-          bestOverlap = overlap;
-          bestKey = turn.speakerKey;
+        if (overlap > 0 && turn.speakerKey) {
+          overlapByKey.set(turn.speakerKey, (overlapByKey.get(turn.speakerKey) || 0) + overlap);
         }
       }
+
+      let bestKey = null;
+      let bestOverlap = 0;
+      for (const [key, totalOv] of overlapByKey.entries()) {
+        if (totalOv > bestOverlap) {
+          bestOverlap = totalOv;
+          bestKey = key;
+        }
+      }
+
       if (!bestKey && normalizedTurns.length) {
         const mid = (seg.start_ms + seg.end_ms) / 2;
         let bestDist = Number.POSITIVE_INFINITY;
@@ -705,7 +761,31 @@ export async function applySpeakerTurns(meetingId, turns = []) {
       await syncFullTranscriptFromSegments(client, meetingId);
     }
 
-    return { updatedCount, speakerCount: speakerByKey.size };
+    const finalCountRes = await client.query(
+      `SELECT COUNT(*)::int AS cnt FROM speakers WHERE meeting_id = $1`,
+      [meetingId],
+    );
+    const finalSpeakerCount = finalCountRes.rows[0]?.cnt ?? 0;
+
+    if (meta.status || meta.speakerCountRaw !== undefined) {
+      await client.query(
+        `UPDATE meetings
+         SET diarization_status = COALESCE($1, diarization_status),
+             diarization_error = CASE WHEN $2::boolean THEN $3 ELSE diarization_error END,
+             speaker_count_raw = COALESCE($4, speaker_count_raw),
+             updated_at = NOW()
+         WHERE id = $5`,
+        [
+          meta.status ?? null,
+          meta.error !== undefined,
+          meta.error ?? null,
+          meta.speakerCountRaw ?? null,
+          meetingId,
+        ],
+      );
+    }
+
+    return { updatedCount, speakerCount: finalSpeakerCount };
   });
 }
 

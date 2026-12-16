@@ -76,6 +76,9 @@ export function MeetingDetailPage() {
   const [mergeTargetId, setMergeTargetId] = useState('');
   const [mergeSourceIds, setMergeSourceIds] = useState(new Set());
   const [diarizeMode, setDiarizeMode] = useState('auto');
+  const [diarizeExpected, setDiarizeExpected] = useState('2');
+  const [diarizeMin, setDiarizeMin] = useState('2');
+  const [diarizeMax, setDiarizeMax] = useState('5');
   const [reviewModalOpen, setReviewModalOpen] = useState(false);
   const [reviewDrafts, setReviewDrafts] = useState([]);
   const [workspaceMembers, setWorkspaceMembers] = useState([]);
@@ -113,6 +116,13 @@ export function MeetingDetailPage() {
         activeWorkspaceId ? api.get(`/workspaces/${activeWorkspaceId}/members`).catch(() => ({ data: { members: [] } })) : Promise.resolve({ data: { members: [] } }),
       ]);
       setPayload(meetingRes.data);
+      const mtg = meetingRes.data.meeting;
+      if (mtg?.diarizationMode) {
+        setDiarizeMode(mtg.diarizationMode === 'multi' ? (mtg.expectedSpeakers ? 'exact' : 'range') : mtg.diarizationMode);
+      }
+      if (mtg?.expectedSpeakers) setDiarizeExpected(String(mtg.expectedSpeakers));
+      if (mtg?.minSpeakers) setDiarizeMin(String(mtg.minSpeakers));
+      if (mtg?.maxSpeakers) setDiarizeMax(String(mtg.maxSpeakers));
       setTranscript(meetingRes.data.transcript?.transcriptText || '');
       setSummaryDraft(meetingRes.data.summary);
       setComments(commentsRes.data.comments || []);
@@ -378,11 +388,17 @@ export function MeetingDetailPage() {
     try {
       const body = modeValue === 'single'
         ? { speakerMode: 'single', expectedSpeakers: 1 }
-        : modeValue === 'exact2'
-          ? { speakerMode: 'multi', expectedSpeakers: 2 }
-          : { speakerMode: 'auto' };
+        : modeValue === 'exact'
+          ? { speakerMode: 'exact', expectedSpeakers: Math.max(2, Number(diarizeExpected) || 2) }
+          : modeValue === 'range'
+            ? {
+                speakerMode: 'range',
+                minSpeakers: Math.max(2, Number(diarizeMin) || 2),
+                maxSpeakers: Math.max(Number(diarizeMin) || 2, Number(diarizeMax) || 5),
+              }
+            : { speakerMode: 'auto' };
       await api.post(`/meetings/${id}/diarize`, body);
-      toast?.success('Speaker identification queued.');
+      toast?.success('Speaker detection queued.');
       await load();
     } catch (err) {
       toast?.error(messageOf(err));
@@ -690,6 +706,18 @@ export function MeetingDetailPage() {
       </div>
 
       {meeting.processingError && <ErrorState error={meeting.processingError} />}
+      {meeting.diarizationStatus && ['failed', 'unavailable'].includes(meeting.diarizationStatus) && (
+        <div className="rounded-xl border border-amber-200 bg-amber-50 px-4 py-3 text-xs text-amber-900 flex flex-wrap items-center justify-between gap-2">
+          <span>
+            <strong>Speaker detection {meeting.diarizationStatus}:</strong> {meeting.diarizationError || 'Automatic speaker detection could not finish.'}
+          </span>
+          {canEdit && meeting.audioUrl && (
+            <Button variant="secondary" size="sm" disabled={busy || processing} onClick={() => runDiarizeWithMode(diarizeMode)}>
+              Re-detect speakers
+            </Button>
+          )}
+        </div>
+      )}
       {meeting.indexError && (
         <div className="rounded-xl border border-amber-200 bg-amber-50 px-4 py-3 text-xs text-amber-800">
           Semantic search index unavailable: {meeting.indexError}
@@ -697,7 +725,7 @@ export function MeetingDetailPage() {
       )}
 
       {/* Real-time SSE Background Processing Banner */}
-      {(processing || (latestJob && ['failed', 'cancelled'].includes(latestJob.status))) && (() => {
+      {(processing || (latestJob && ['failed', 'cancelled', 'paused'].includes(latestJob.status))) && (() => {
         const currentEngine = liveJob?.engine;
         const currentModel = liveJob?.model;
         const currentDevice = liveJob?.device;
@@ -706,14 +734,21 @@ export function MeetingDetailPage() {
         const processedSec = liveJob?.processedSeconds;
         const elapsedSec = liveJob?.elapsedSeconds;
         const etaSec = liveJob?.etaSeconds;
+        const totalChunks = liveJob?.totalChunks ?? latestJob?.telemetry?.totalChunks;
+        const completedChunks = liveJob?.completedChunks ?? latestJob?.telemetry?.completedChunks;
+        const cachedChunks = liveJob?.cachedChunks ?? latestJob?.telemetry?.cachedChunks;
+        const summaryStrategy = liveJob?.strategy ?? latestJob?.telemetry?.strategy;
+        const retryWaitSec = liveJob?.retryAfterSeconds;
+        const isRateWait = ['waiting_for_api_capacity', 'retrying_rate_limited'].includes(liveJob?.stage);
         const isIndeterminate = Boolean(liveJob?.indeterminate);
         const pctVal = liveJob?.progress ?? latestJob?.progressPct;
+        const isSummarizationJob = (liveJob?.jobType || latestJob?.jobType) === 'summarization';
 
         return (
-          <Card className="p-4 border-indigo-200 bg-indigo-50/70 space-y-3">
+          <Card className={`p-4 space-y-3 ${isRateWait || displayedJobStatus === 'paused' ? 'border-amber-200 bg-amber-50/70' : 'border-indigo-200 bg-indigo-50/70'}`}>
             <div className="flex flex-wrap items-center gap-3 text-xs">
               {processing ? (
-                <LoaderCircle size={16} className="animate-spin text-indigo-600 shrink-0" />
+                <LoaderCircle size={16} className={`animate-spin shrink-0 ${isRateWait ? 'text-amber-600' : 'text-indigo-600'}`} />
               ) : (
                 <FileAudio size={16} className="text-amber-600 shrink-0" />
               )}
@@ -721,25 +756,30 @@ export function MeetingDetailPage() {
                 <div className="flex items-center gap-2 flex-wrap">
                   <strong className="text-slate-900">
                     {liveJob?.message ||
-                      (displayedJobStatus === 'failed'
-                        ? `Processing failed: ${latestJob?.errorMessage || 'Check AI service health'}`
-                        : displayedJobStatus === 'cancelled'
-                          ? 'Background processing cancelled'
-                          : meeting.processingStatus === 'transcribing'
-                            ? 'Audio transcription in progress...'
-                            : latestJob?.jobType === 'diarization'
-                              ? 'Identifying speakers...'
-                              : 'Generating structured AI summary and action items...')}
+                      (displayedJobStatus === 'paused'
+                        ? `Summarization paused: ${latestJob?.stageLabel || 'Quota limit reached. Completed excerpts preserved.'}`
+                        : displayedJobStatus === 'failed'
+                          ? `Processing failed: ${latestJob?.errorMessage || 'Check AI service health'}`
+                          : displayedJobStatus === 'cancelled'
+                            ? 'Background processing cancelled'
+                            : meeting.processingStatus === 'transcribing'
+                              ? 'Audio transcription in progress...'
+                              : latestJob?.jobType === 'diarization'
+                                ? 'Identifying speakers...'
+                                : 'Generating structured AI summary and action items...')}
                   </strong>
                   {currentModel && (
                     <span className="font-mono-metric text-[10px] font-semibold px-2 py-0.5 rounded-full bg-white border border-indigo-200 text-indigo-700 uppercase">
-                      {currentEngine === 'transformers' ? 'Transformers' : 'Faster-Whisper'} · {currentModel} · {(currentDevice || 'cpu').toUpperCase()} {(currentCompute || 'int8').toUpperCase()}
+                      {isSummarizationJob
+                        ? `${summaryStrategy || 'map_reduce'} · ${currentModel}`
+                        : `${currentEngine === 'transformers' ? 'Transformers' : 'Faster-Whisper'} · ${currentModel} · ${(currentDevice || 'cpu').toUpperCase()} ${(currentCompute || 'int8').toUpperCase()}`}
                     </span>
                   )}
                 </div>
                 <span className="font-mono-metric text-[11px] text-slate-600 block mt-0.5">
                   Stage: {liveJob?.stage || latestJob?.stageLabel || meeting.processingStatus}
-                  {!isIndeterminate && typeof pctVal === 'number' ? ` · ${pctVal}%` : isIndeterminate ? ' · preparing...' : ''}
+                  {!isIndeterminate && typeof pctVal === 'number' ? ` · ${pctVal}%` : isIndeterminate ? ' · waiting/preparing...' : ''}
+                  {retryWaitSec ? ` · retrying in ${retryWaitSec}s` : ''}
                 </span>
               </div>
               {canEdit && processing && (liveJob?.jobId || latestJob?.id) && (
@@ -747,14 +787,41 @@ export function MeetingDetailPage() {
                   <Square size={12} /> Cancel
                 </Button>
               )}
-              {canEdit && !processing && latestJob && ['failed', 'cancelled'].includes(latestJob.status) && (
+              {canEdit && !processing && latestJob && ['failed', 'cancelled', 'paused'].includes(latestJob.status) && (
                 <Button variant="secondary" size="sm" disabled={busy} onClick={() => retryJob(latestJob.id)}>
-                  <RotateCcw size={12} /> Retry {latestJob.jobType === 'diarization' ? 'diarization' : 'job'}
+                  <RotateCcw size={12} /> {latestJob.status === 'paused' ? 'Resume job' : `Retry ${latestJob.jobType === 'diarization' ? 'diarization' : 'job'}`}
                 </Button>
               )}
             </div>
 
-            {processing && (audioDur || elapsedSec !== undefined) && (
+            {isSummarizationJob && (totalChunks || elapsedSec !== undefined) && (
+              <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 text-[11px]">
+                <div className="rounded-lg bg-white/80 border border-indigo-100 px-2.5 py-1.5">
+                  <span className="text-slate-500 block">Chunks completed</span>
+                  <strong className="font-mono-metric text-slate-900">
+                    {completedChunks ?? 0} / {totalChunks ?? '—'}
+                  </strong>
+                </div>
+                <div className="rounded-lg bg-white/80 border border-indigo-100 px-2.5 py-1.5">
+                  <span className="text-slate-500 block">Cached checkpoints</span>
+                  <strong className="font-mono-metric text-slate-900">{cachedChunks ?? 0}</strong>
+                </div>
+                <div className="rounded-lg bg-white/80 border border-indigo-100 px-2.5 py-1.5">
+                  <span className="text-slate-500 block">Elapsed time</span>
+                  <strong className="font-mono-metric text-slate-900">
+                    {elapsedSec !== undefined && elapsedSec !== null ? formatTimestamp(elapsedSec) : '00:00'}
+                  </strong>
+                </div>
+                <div className="rounded-lg bg-white/80 border border-indigo-100 px-2.5 py-1.5">
+                  <span className="text-slate-500 block">Est. remaining</span>
+                  <strong className="font-mono-metric text-slate-900">
+                    {etaSec !== undefined && etaSec !== null ? formatTimestamp(etaSec) : 'Calculating...'}
+                  </strong>
+                </div>
+              </div>
+            )}
+
+            {processing && !isSummarizationJob && (audioDur || elapsedSec !== undefined) && (
               <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 text-[11px]">
                 <div className="rounded-lg bg-white/80 border border-indigo-100 px-2.5 py-1.5">
                   <span className="text-slate-500 block">Audio duration</span>
@@ -895,24 +962,59 @@ export function MeetingDetailPage() {
                         </Button>
                       )}
                       {meeting.audioUrl && (
-                        <div className="inline-flex items-center gap-1">
+                        <div className="inline-flex items-center gap-1.5 flex-wrap">
                           <select
                             aria-label="Speaker detection mode"
                             value={diarizeMode}
                             onChange={(e) => setDiarizeMode(e.target.value)}
                             className="h-8 rounded-lg border border-slate-200 bg-white px-2 text-[11px] text-slate-700"
                           >
-                            <option value="auto">Auto speakers</option>
+                            <option value="auto">Auto detect</option>
                             <option value="single">Single speaker (1)</option>
-                            <option value="exact2">2 speakers</option>
+                            <option value="exact">Exact count</option>
+                            <option value="range">Speaker range</option>
                           </select>
+                          {diarizeMode === 'exact' && (
+                            <input
+                              type="number"
+                              min={2}
+                              max={20}
+                              value={diarizeExpected}
+                              onChange={(e) => setDiarizeExpected(e.target.value)}
+                              aria-label="Exact speaker count"
+                              className="h-8 w-14 rounded-lg border border-slate-200 bg-white px-2 text-[11px] text-slate-700"
+                            />
+                          )}
+                          {diarizeMode === 'range' && (
+                            <div className="inline-flex items-center gap-1">
+                              <input
+                                type="number"
+                                min={2}
+                                max={20}
+                                value={diarizeMin}
+                                onChange={(e) => setDiarizeMin(e.target.value)}
+                                aria-label="Minimum speakers"
+                                className="h-8 w-12 rounded-lg border border-slate-200 bg-white px-1.5 text-[11px] text-slate-700"
+                              />
+                              <span className="text-[11px] text-slate-400">–</span>
+                              <input
+                                type="number"
+                                min={2}
+                                max={20}
+                                value={diarizeMax}
+                                onChange={(e) => setDiarizeMax(e.target.value)}
+                                aria-label="Maximum speakers"
+                                className="h-8 w-12 rounded-lg border border-slate-200 bg-white px-1.5 text-[11px] text-slate-700"
+                              />
+                            </div>
+                          )}
                           <Button
                             variant="secondary"
                             size="sm"
                             disabled={busy || processing}
                             onClick={() => runDiarizeWithMode(diarizeMode)}
                           >
-                            Re-run
+                            Re-detect speakers
                           </Button>
                         </div>
                       )}
@@ -1004,9 +1106,9 @@ export function MeetingDetailPage() {
                         variant="secondary"
                         size="sm"
                         disabled={busy || processing}
-                        onClick={() => runAction('diarize', 'Speaker identification queued.')}
+                        onClick={() => runDiarizeWithMode(diarizeMode)}
                       >
-                        <Users size={13} /> {speakers.length ? 'Re-identify speakers' : 'Identify speakers'}
+                        <Users size={13} /> {speakers.length ? 'Re-detect speakers' : 'Detect speakers'}
                       </Button>
                     )}
                     {canEdit && (

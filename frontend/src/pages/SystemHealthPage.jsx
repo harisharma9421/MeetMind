@@ -180,10 +180,11 @@ export function SystemHealthPage() {
                 <Server size={15} className="text-indigo-600" /> Background job telemetry
               </div>
               {asyncRunner.counts ? (
-                <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 text-xs">
+                <div className="grid grid-cols-2 sm:grid-cols-5 gap-2 text-xs">
                   {[
                     ['Active', asyncRunner.counts.active ?? 0],
                     ['Queued', asyncRunner.counts.waiting ?? 0],
+                    ['Paused', asyncRunner.counts.paused ?? 0],
                     ['Completed', asyncRunner.counts.completed ?? 0],
                     ['Failed', asyncRunner.counts.failed ?? 0],
                   ].map(([label, val]) => (
@@ -197,6 +198,40 @@ export function SystemHealthPage() {
                 <div className="flex items-center gap-2 text-xs text-slate-500">
                   <Activity size={14} className="text-slate-400" />
                   <span>PostgreSQL job telemetry initializing.</span>
+                </div>
+              )}
+
+              {status?.groqMetrics && (
+                <div className="pt-3 border-t border-slate-100 space-y-2">
+                  <div className="flex items-center justify-between text-xs">
+                    <strong className="text-slate-900">Groq API &amp; Rate-Limit Monitor</strong>
+                    <span className="text-[11px] text-slate-500">
+                      Map: {status.groqMetrics.activeMapModel} · Reduce: {status.groqMetrics.activeReduceModel}
+                    </span>
+                  </div>
+                  <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 text-[11px]">
+                    {[
+                      ['Safe TPM Budget', `${status.groqMetrics.internalTpmBudget} / ${status.groqMetrics.configuredTpmLimit}`],
+                      ['Est. Used (60s)', status.groqMetrics.estimatedConsumedTokensLast60s ?? 0],
+                      ['Est. Available', status.groqMetrics.estimatedAvailableTokens ?? 0],
+                      ['Reserved / Active', `${status.groqMetrics.reservedTokens ?? 0} (${status.groqMetrics.activeRequests ?? 0})`],
+                      ['429 / Retries', `${status.groqMetrics.rateLimit429Count ?? 0} / ${status.groqMetrics.retryCount ?? 0}`],
+                      ['Success / Cache Hits', `${status.groqMetrics.successfulRequestCount ?? 0} / ${status.groqMetrics.cacheHitCount ?? 0}`],
+                      ['Avg Latency', `${status.groqMetrics.avgLatencyMs ?? 0} ms`],
+                      ['Cooldown', `${status.groqMetrics.cooldownRemainingSeconds ?? 0} s`],
+                    ].map(([k, v]) => (
+                      <div key={k} className="rounded-lg bg-slate-50 border border-slate-100 px-2.5 py-1.5">
+                        <span className="text-slate-500 block">{k}</span>
+                        <strong className="font-mono-metric text-slate-900">{v}</strong>
+                      </div>
+                    ))}
+                  </div>
+                  <p className="text-[10px] text-slate-400">
+                    Token figures reflect local sliding-window estimates reconciled with API usage
+                    {status.groqMetrics.providerHeaderRemainingTokens !== null && status.groqMetrics.providerHeaderRemainingTokens !== undefined
+                      ? ` · Provider header remaining TPM: ${status.groqMetrics.providerHeaderRemainingTokens}`
+                      : '.'}
+                  </p>
                 </div>
               )}
             </Card>

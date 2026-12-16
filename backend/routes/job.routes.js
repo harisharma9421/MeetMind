@@ -13,5 +13,6 @@ router.get('/:jobId', validateUuidParams('jobId'), asyncHandler(jobController.ge
 router.get('/:jobId/events', validateUuidParams('jobId'), asyncHandler(jobController.streamJobEvents));
 router.post('/:jobId/cancel', validateUuidParams('jobId'), requireRole('Member'), asyncHandler(jobController.cancelJob));
 router.post('/:jobId/retry', validateUuidParams('jobId'), requireRole('Member'), asyncHandler(jobController.retryJob));
+router.post('/:jobId/resume', validateUuidParams('jobId'), requireRole('Member'), asyncHandler(jobController.retryJob));
 
 export default router;

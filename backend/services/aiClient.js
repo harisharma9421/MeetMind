@@ -73,31 +73,22 @@ export async function transcribeFile(filePath, filename, options = {}) {
   return request('/ai/transcribe', { method: 'POST', body: form, timeoutMs: 20 * 60 * 1000 });
 }
 
-export async function transcribeFileStream(
-  filePath,
-  filename,
-  options = {},
-  { onProgress, abortSignal } = {},
+async function readNdjsonStream(
+  urlPath,
+  { body, timeoutMs = 30 * 60 * 1000, onProgress, abortSignal, errorFallback = 'AI stream failed.' },
 ) {
-  const fileBlob = await openAsBlob(filePath);
-  const form = new FormData();
-  form.append('file', fileBlob, filename || path.basename(filePath) || 'recording.wav');
-  if (options.qualityMode) form.append('quality_mode', options.qualityMode);
-  if (options.model) form.append('model', options.model);
-  if (options.language) form.append('language', options.language);
-  if (options.engine) form.append('engine', options.engine);
-  if (options.task) form.append('task', options.task);
-  if (options.wordTimestamps !== undefined) form.append('word_timestamps', String(Boolean(options.wordTimestamps)));
-
-  const timeoutSignal = AbortSignal.timeout(30 * 60 * 1000);
+  const timeoutSignal = AbortSignal.timeout(timeoutMs);
   const signal = abortSignal ? AbortSignal.any([abortSignal, timeoutSignal]) : timeoutSignal;
 
   let response;
   try {
-    response = await fetch(`${baseUrl()}/ai/transcribe/stream`, {
+    response = await fetch(`${baseUrl()}${urlPath}`, {
       method: 'POST',
-      headers: { 'x-internal-key': internalKey() },
-      body: form,
+      headers: {
+        'x-internal-key': internalKey(),
+        ...(body instanceof FormData ? {} : { 'Content-Type': 'application/json' }),
+      },
+      body: body instanceof FormData ? body : JSON.stringify(body),
       signal,
     });
   } catch (error) {
@@ -115,7 +106,7 @@ export async function transcribeFileStream(
     const data = await response.json().catch(() => ({}));
     const message = response.status === 401
       ? 'The API could not authenticate with the AI service. Check that INTERNAL_API_KEY matches in both .env files.'
-      : detailMessage(data.detail || data.error, 'The AI service request failed.');
+      : detailMessage(data.detail || data.error, errorFallback);
     const wrapped = new Error(message);
     wrapped.status = response.status === 401 ? 500 : response.status;
     wrapped.expose = true;
@@ -142,8 +133,10 @@ export async function transcribeFileStream(
       finalResult = evt.data;
     } else if (evt.type === 'cancelled') {
       finalResult = { cancelled: true };
+    } else if (evt.type === 'paused') {
+      finalResult = { paused: true, detail: evt.detail || 'Groq daily quota exhausted. Resume later.' };
     } else if (evt.type === 'error') {
-      const wrapped = new Error(evt.detail || 'Transcription failed.');
+      const wrapped = new Error(evt.detail || errorFallback);
       wrapped.status = evt.statusCode || 500;
       wrapped.expose = true;
       throw wrapped;
@@ -173,13 +166,38 @@ export async function transcribeFileStream(
 
   if (!finalResult) {
     if (abortSignal?.aborted) return { cancelled: true };
-    const wrapped = new Error('Transcription stream ended unexpectedly without returning results.');
+    const wrapped = new Error('AI stream ended unexpectedly without returning results.');
     wrapped.status = 502;
     wrapped.expose = true;
     throw wrapped;
   }
 
   return finalResult;
+}
+
+export async function transcribeFileStream(
+  filePath,
+  filename,
+  options = {},
+  { onProgress, abortSignal } = {},
+) {
+  const fileBlob = await openAsBlob(filePath);
+  const form = new FormData();
+  form.append('file', fileBlob, filename || path.basename(filePath) || 'recording.wav');
+  if (options.qualityMode) form.append('quality_mode', options.qualityMode);
+  if (options.model) form.append('model', options.model);
+  if (options.language) form.append('language', options.language);
+  if (options.engine) form.append('engine', options.engine);
+  if (options.task) form.append('task', options.task);
+  if (options.wordTimestamps !== undefined) form.append('word_timestamps', String(Boolean(options.wordTimestamps)));
+
+  return readNdjsonStream('/ai/transcribe/stream', {
+    body: form,
+    timeoutMs: 30 * 60 * 1000,
+    onProgress,
+    abortSignal,
+    errorFallback: 'Transcription failed.',
+  });
 }
 
 export async function compressMediaFile(filePath, filename, targetMaxMb = 100) {
@@ -280,11 +298,25 @@ export function deleteIndex(meetingId, userId) {
   });
 }
 
-export function summarizeMeeting(meetingId, userId) {
+export function summarizeMeeting(meetingId, userId, jobId = null) {
   return request('/ai/summarize', {
     method: 'POST',
-    body: { meetingId, userId },
-    timeoutMs: 180000,
+    body: { meetingId, userId, jobId },
+    timeoutMs: 20 * 60 * 1000,
+  });
+}
+
+export function summarizeMeetingStream(
+  meetingId,
+  userId,
+  { jobId = null, onProgress, abortSignal } = {},
+) {
+  return readNdjsonStream('/ai/summarize/stream', {
+    body: { meetingId, userId, jobId },
+    timeoutMs: 30 * 60 * 1000,
+    onProgress,
+    abortSignal,
+    errorFallback: 'Meeting summarization failed.',
   });
 }
 

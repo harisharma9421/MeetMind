@@ -211,3 +211,50 @@ def test_single_speaker_mode_and_volume_invariance():
     assert auto_res["speakerCount"] == 1
 
 
+def test_diarize_supports_exact_range_cumulative_overlap_and_explicit_failure():
+    from app.config import settings
+
+    sr = 16000
+    t = np.linspace(0, 6.0, 6 * sr, endpoint=False, dtype=np.float32)
+    # Construct 3 clearly distinct vocal-tract spectral signatures
+    s1 = (0.35 * np.sin(2 * np.pi * 170 * t[: 2 * sr]) + 0.15 * np.sin(2 * np.pi * 510 * t[: 2 * sr])).astype(np.float32)
+    s2 = (0.35 * np.sin(2 * np.pi * 620 * t[2 * sr : 4 * sr]) + 0.15 * np.sin(2 * np.pi * 1860 * t[2 * sr : 4 * sr])).astype(np.float32)
+    s3 = (0.35 * np.sin(2 * np.pi * 1150 * t[4 * sr :]) + 0.15 * np.sin(2 * np.pi * 2300 * t[4 * sr :])).astype(np.float32)
+    waveform = np.concatenate([s1, s2, s3]).astype(np.float32)
+
+    exact3 = diarize_audio(waveform, sr, speaker_mode="exact", expected_speakers=3)
+    assert exact3["available"] is True
+    assert exact3["speakerCount"] == 3
+
+    range_res = diarize_audio(waveform, sr, speaker_mode="range", min_speakers=2, max_speakers=4)
+    assert range_res["available"] is True
+    assert 2 <= range_res["speakerCount"] <= 4
+
+    # Test cumulative overlap alignment (Speaker 2 has 2 short turns summing > Speaker 1's single turn)
+    turns = [
+        {"speakerKey": "SPEAKER_02", "speakerLabel": "Speaker 2", "startTime": 0.0, "endTime": 1.6},
+        {"speakerKey": "SPEAKER_01", "speakerLabel": "Speaker 1", "startTime": 1.6, "endTime": 3.8},
+        {"speakerKey": "SPEAKER_02", "speakerLabel": "Speaker 2", "startTime": 3.8, "endTime": 5.5},
+    ]
+    segs = [
+        {"segmentIndex": 0, "startTime": 0.0, "endTime": 5.5, "text": "Mixed segment"},
+        {"segmentIndex": 1, "startTime": 14.0, "endTime": 15.0, "text": "Far isolated text"},
+    ]
+    aligned = align_speakers_with_segments(segs, turns)
+    # Speaker 2 total overlap = 1.6 + 1.7 = 3.3s > Speaker 1 = 2.2s
+    assert aligned[0]["speakerKey"] == "SPEAKER_02"
+    # Outside 5s nearest turn -> None (unattributed, never fabricated)
+    assert aligned[1]["speakerKey"] is None
+
+    # Disabled diarization reports unavailable cleanly without faking Speaker 1
+    orig_enabled = settings.diarization_enabled
+    settings.diarization_enabled = False
+    try:
+        disabled = diarize_audio(waveform, sr, speaker_mode="auto")
+        assert disabled["available"] is False
+        assert disabled["status"] == "unavailable"
+        assert disabled["speakerCount"] == 0
+    finally:
+        settings.diarization_enabled = orig_enabled
+
+

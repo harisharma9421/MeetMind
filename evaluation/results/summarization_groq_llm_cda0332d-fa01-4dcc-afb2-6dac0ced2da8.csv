@@ -1,0 +1,7 @@
+suite,dataset,model,metric,value,unit,samples
+summarization_groq_llm,test,openai/gpt-oss-120b,rouge1,0.3101,f1,2
+summarization_groq_llm,test,openai/gpt-oss-120b,rouge2,0.0335,f1,2
+summarization_groq_llm,test,openai/gpt-oss-120b,rougeL,0.1593,f1,2
+summarization_groq_llm,test,openai/gpt-oss-120b,semantic_similarity,0.6216,score,2
+summarization_groq_llm,test,openai/gpt-oss-120b,lexical_grounding,0.5286,ratio,2
+summarization_groq_llm,test,openai/gpt-oss-120b,avg_latency_ms,901.14,ms,2

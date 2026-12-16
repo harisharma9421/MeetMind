@@ -70,10 +70,10 @@ export async function getQueueMetrics() {
     const { rows } = await query(
       `SELECT status, COUNT(*)::int AS count
          FROM processing_jobs
-        WHERE status IN ('queued', 'processing', 'completed', 'failed', 'cancelled')
+        WHERE status IN ('queued', 'processing', 'paused', 'completed', 'failed', 'cancelled')
         GROUP BY status`,
     );
-    const counts = { waiting: 0, active: 0, completed: 0, failed: 0, cancelled: 0 };
+    const counts = { waiting: 0, active: 0, paused: 0, completed: 0, failed: 0, cancelled: 0 };
     for (const r of rows) {
       if (r.status === 'queued') counts.waiting = r.count;
       else if (r.status === 'processing') counts.active = r.count;

@@ -72,9 +72,11 @@ erDiagram
    - `action_items` extended with `workspace_id`, `assignee_user_id` nullable, `approval_status` (`pending_review`/`approved`/`rejected`), `evidence_segment_ids` UUID[], `evidence_quote`, `start_ms`, `depends_on_id` FK->action_items, `reminder_at`.
    - `action_item_activities` (`id`, `action_item_id`, `actor_id`, `event_type`, `payload` JSONB, `created_at`)
 
-4. **Async Jobs, Auth Security & AI Evaluations (Phase 4 / 9 / 11 / 10):**
+4. **Async Jobs, Checkpoints, Auth Security & AI Evaluations (Phase 4 / 9 / 11 / 10):**
    - `refresh_tokens` (`id`, `user_id`, `token_hash` UNIQUE, `expires_at`, `revoked_at`, `created_at`)
-   - `processing_jobs` (`id`, `workspace_id`, `meeting_id`, `job_type`, `queue_job_id`, `idempotency_key` UNIQUE, `status`, `progress_pct`, `attempts`, `error_message`, `started_at`, `completed_at`, `created_at`)
+   - `processing_jobs` (`id`, `workspace_id`, `meeting_id`, `job_type`, `queue_job_id`, `idempotency_key` UNIQUE, `status` CHECK `queued`/`active`/`processing`/`paused`/`completed`/`failed`/`cancelled`, `progress_pct`, `telemetry` JSONB, `attempts`, `error_message`, `started_at`, `completed_at`, `created_at`)
+   - `summarization_checkpoints` (`id`, `workspace_id`, `meeting_id`, `job_id`, `chunk_id`, `chunk_index`, `start_ms`, `end_ms`, `transcript_hash`, `chunk_hash`, `model_name`, `prompt_version`, `schema_version`, `config_hash`, `status`, `result_json` JSONB, `input_tokens`, `output_tokens`, `reasoning_tokens`, `retry_count`, `duration_ms`, `error_message`, `completed_at`, `created_at`, UNIQUE `(meeting_id, transcript_hash, chunk_hash, config_hash)`)
+   - `meetings` diarization metadata (`diarization_mode`, `expected_speakers`, `min_speakers`, `max_speakers`, `diarization_status`, `diarization_error`, `speaker_count_raw`)
    - `conversations` extended with `workspace_id`, `project_id`, `meeting_id` (optional scope).
    - `evaluation_runs` (`id`, `workspace_id` nullable, `suite_name`, `dataset_name`, `model_config` JSONB, `status`, `started_at`, `completed_at`)
    - `evaluation_metrics` (`id`, `run_id` FK->evaluation_runs, `metric_name`, `metric_value` DOUBLE PRECISION, `unit`, `sample_count`, `details` JSONB)

@@ -1,0 +1,6 @@
+suite,dataset,model,metric,value,unit,samples
+speaker_diarization_benchmark,ami_diarization,acoustic-fallback,der,0.3876,ratio,1
+speaker_diarization_benchmark,ami_diarization,acoustic-fallback,jer,0.5166,ratio,1
+speaker_diarization_benchmark,ami_diarization,acoustic-fallback,speaker_attribution_accuracy,0.7512,ratio,1
+speaker_diarization_benchmark,ami_diarization,acoustic-fallback,avg_speaker_count_error,1.0,speakers,1
+speaker_diarization_benchmark,ami_diarization,acoustic-fallback,avg_latency_ms,4280.46,ms,1

@@ -4,7 +4,7 @@ import http from 'node:http';
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
-import { compressMediaFile } from '../services/aiClient.js';
+import { compressMediaFile, summarizeMeetingStream } from '../services/aiClient.js';
 import {
   ALLOWED_MEDIA_EXTENSIONS,
   COMPRESSION_THRESHOLD_BYTES,
@@ -138,5 +138,41 @@ test('compressMediaFile streams file to /ai/compress and writes compressed FLAC 
     if (origKey === undefined) delete process.env.INTERNAL_API_KEY;
     else process.env.INTERNAL_API_KEY = origKey;
     await fs.rm(dir, { recursive: true, force: true });
+  }
+});
+
+test('summarizeMeetingStream handles NDJSON progress, rate-limit events, and paused quota', async () => {
+  const origUrl = process.env.AI_SERVICE_URL;
+  const origKey = process.env.INTERNAL_API_KEY;
+
+  const server = http.createServer((req, res) => {
+    res.writeHead(200, { 'Content-Type': 'application/x-ndjson' });
+    res.write(`${JSON.stringify({ type: 'progress', stage: 'retrying_rate_limited', retryAfterSeconds: 3.1, progress: 42 })}\n`);
+    res.write(`${JSON.stringify({ type: 'paused', statusCode: 429, detail: 'Daily quota exhausted.' })}\n`);
+    res.end();
+  });
+
+  await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+  const addr = server.address();
+  process.env.AI_SERVICE_URL = `http://127.0.0.1:${addr.port}`;
+  process.env.INTERNAL_API_KEY = 'unit-test-key';
+
+  try {
+    const progressEvents = [];
+    const res = await summarizeMeetingStream('m-1', 'u-1', {
+      jobId: 'j-1',
+      onProgress: (ev) => progressEvents.push(ev),
+    });
+    assert.equal(progressEvents.length, 1);
+    assert.equal(progressEvents[0].stage, 'retrying_rate_limited');
+    assert.equal(progressEvents[0].retryAfterSeconds, 3.1);
+    assert.equal(res.paused, true);
+    assert.match(res.detail, /Daily quota/);
+  } finally {
+    await new Promise((resolve) => server.close(resolve));
+    if (origUrl === undefined) delete process.env.AI_SERVICE_URL;
+    else process.env.AI_SERVICE_URL = origUrl;
+    if (origKey === undefined) delete process.env.INTERNAL_API_KEY;
+    else process.env.INTERNAL_API_KEY = origKey;
   }
 });

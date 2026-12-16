@@ -117,7 +117,7 @@ def test_transcribe_stream_emits_ndjson_progress_and_result(tmp_path: Path):
         settings.internal_api_key = orig_key
 
 
-def test_summarize_long_transcript_uses_plaintext_condense_before_json_summary():
+def test_summarize_long_transcript_uses_structured_map_reduce_json():
     import json
     from datetime import date
     from unittest.mock import patch
@@ -130,32 +130,51 @@ def test_summarize_long_transcript_uses_plaintext_condense_before_json_summary()
 
     build_calls: list[bool] = []
 
-    def fake_build_llm(temperature=0.2, json_mode=False):
+    def fake_build_llm(temperature=0.2, json_mode=False, model=None):
         build_calls.append(bool(json_mode))
 
         def _invoke(inp):
             text = str(inp)
-            if json_mode:
-                # Groq requires "json" in messages whenever json_mode=True.
-                assert "json" in text.lower()
+            # Both Map and Reduce prompts explicitly request JSON.
+            assert json_mode is True
+            assert "json" in text.lower()
+            if "Excerpt:" in text:
                 return AIMessage(
                     content=json.dumps({
-                        "short_summary": "Alice and Bob aligned on v2 delivery.",
-                        "detailed_summary": "Detailed notes from condensed excerpts.",
-                        "discussion_points": ["v2 delivery timeline"],
+                        "chunk_id": "chunk_001",
+                        "summary": "Alice and Bob aligned on v2 delivery on Friday.",
+                        "topics": ["v2 delivery"],
                         "decisions": ["Ship v2 on Friday"],
-                        "problems": [],
-                        "future_plans": [],
-                        "key_takeaways": ["Verify tests before launch"],
-                        "action_items": [],
+                        "action_items": [{"task": "Verify tests", "assigned_to": "Bob", "deadline": "Friday", "priority": "Not specified"}],
+                        "commitments": [],
+                        "risks": [],
+                        "blockers": [],
+                        "open_questions": [],
+                        "evidence": ["Alice: We agreed to ship v2 on Friday."],
                     })
                 )
-            return AIMessage(content="- Agreed to ship v2 on Friday.\n- Bob will verify tests.")
+            return AIMessage(
+                content=json.dumps({
+                    "short_summary": "Alice and Bob aligned on v2 delivery.",
+                    "detailed_summary": "Detailed notes from Map-Reduce excerpts.",
+                    "discussion_points": ["v2 delivery timeline"],
+                    "decisions": ["Ship v2 on Friday"],
+                    "problems": [],
+                    "future_plans": [],
+                    "key_takeaways": ["Verify tests before launch"],
+                    "topics": ["Release"],
+                    "open_questions": [],
+                    "commitments": [],
+                    "follow_ups": [],
+                    "action_items": [{"task": "Verify tests", "assigned_to": "Bob", "deadline": "Friday", "priority": "Not specified"}],
+                })
+            )
 
         return RunnableLambda(_invoke)
 
     fake_meeting = {
         "id": "00000000-0000-0000-0000-000000000001",
+        "workspace_id": "00000000-0000-0000-0000-000000000009",
         "title": "Long Weekly Sync",
         "meeting_date": date(2026, 12, 16),
         "participants": "Alice, Bob",
@@ -163,11 +182,16 @@ def test_summarize_long_transcript_uses_plaintext_condense_before_json_summary()
     }
 
     with patch.object(llm_service, "_load_meeting", return_value=fake_meeting):
-        with patch.object(llm_service, "build_llm", side_effect=fake_build_llm):
-            out = llm_service.summarize_meeting(fake_meeting["id"], "00000000-0000-0000-0000-000000000002")
+        with patch.object(llm_service, "_load_segments", return_value=[]):
+            with patch.object(llm_service, "_load_cached_checkpoints", return_value={}):
+                with patch.object(llm_service, "_save_chunk_checkpoint"):
+                    with patch.object(llm_service, "build_llm", side_effect=fake_build_llm):
+                        out = llm_service.summarize_meeting(fake_meeting["id"], "00000000-0000-0000-0000-000000000002")
 
-    assert build_calls == [False, True]
+    assert build_calls == [True, True]
     assert out["shortSummary"] == "Alice and Bob aligned on v2 delivery."
     assert out["decisions"] == ["Ship v2 on Friday"]
+    assert out["metrics"]["strategy"] == "map_reduce"
+    assert out["metrics"]["totalChunks"] >= 2
 
 

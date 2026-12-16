@@ -1,0 +1,42 @@
+{
+  "suiteName": "speaker_diarization_benchmark",
+  "evaluationType": "diarization",
+  "datasetName": "ami_diarization",
+  "modelName": "acoustic-fallback",
+  "sampleCount": 1,
+  "metrics": [
+    {
+      "name": "der",
+      "value": 0.3876,
+      "unit": "ratio"
+    },
+    {
+      "name": "jer",
+      "value": 0.5166,
+      "unit": "ratio"
+    },
+    {
+      "name": "speaker_attribution_accuracy",
+      "value": 0.7512,
+      "unit": "ratio"
+    },
+    {
+      "name": "avg_speaker_count_error",
+      "value": 1.0,
+      "unit": "speakers"
+    },
+    {
+      "name": "avg_latency_ms",
+      "value": 4280.46,
+      "unit": "ms"
+    }
+  ],
+  "runId": "0f53e798-d5cd-460f-8479-b753bbd7caaa",
+  "hardware": {
+    "python": "3.13.7",
+    "platform": "Windows-11-10.0.26200-SP0",
+    "cpuCount": 16,
+    "cudaAvailable": false
+  },
+  "recordedAt": "2026-12-16T14:04:46.710064+00:00"
+}

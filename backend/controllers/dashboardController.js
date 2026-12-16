@@ -58,6 +58,7 @@ export async function systemStatus(req, res) {
     aiMessage: ai.status === 'ok' ? '' : (ai.message || 'Start the FastAPI service.'),
     groqConfigured: Boolean(ai.groqConfigured),
     groqModel: ai.groqModel || null,
+    groqMetrics: ai.groqMetrics || null,
     embeddingModel: ai.embeddingModel || null,
     whisperModel: ai.whisperModel || null,
     whisper: ai.whisper || null,

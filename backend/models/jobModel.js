@@ -2,7 +2,7 @@ import { query } from '../config/db.js';
 
 const JOB_COLUMNS = `
   id, workspace_id, meeting_id, requested_by, job_type, queue_job_id, idempotency_key,
-  status, progress_pct, stage_label, attempts, error_message, payload,
+  status, progress_pct, stage_label, attempts, error_message, payload, telemetry,
   started_at, completed_at, created_at, updated_at
 `;
 
@@ -35,19 +35,19 @@ export async function createOrGetJob({
      VALUES ($1, $2, $3, $4, $5, 'queued', 0, $6, $7::jsonb)
      ON CONFLICT (idempotency_key) DO UPDATE
      SET status = CASE
-           WHEN processing_jobs.status IN ('failed', 'cancelled', 'completed') THEN 'queued'
+           WHEN processing_jobs.status IN ('failed', 'cancelled', 'completed', 'paused') THEN 'queued'
            ELSE processing_jobs.status
          END,
          progress_pct = CASE
-           WHEN processing_jobs.status IN ('failed', 'cancelled', 'completed') THEN 0
+           WHEN processing_jobs.status IN ('failed', 'cancelled', 'completed', 'paused') THEN 0
            ELSE processing_jobs.progress_pct
          END,
          stage_label = CASE
-           WHEN processing_jobs.status IN ('failed', 'cancelled', 'completed') THEN EXCLUDED.stage_label
+           WHEN processing_jobs.status IN ('failed', 'cancelled', 'completed', 'paused') THEN EXCLUDED.stage_label
            ELSE processing_jobs.stage_label
          END,
          error_message = CASE
-           WHEN processing_jobs.status IN ('failed', 'cancelled', 'completed') THEN NULL
+           WHEN processing_jobs.status IN ('failed', 'cancelled', 'completed', 'paused') THEN NULL
            ELSE processing_jobs.error_message
          END,
          payload = EXCLUDED.payload,
@@ -66,7 +66,7 @@ export async function attachQueueJobId(jobId, queueJobId) {
   return result.rows[0] || null;
 }
 
-export async function updateJobProgress(jobId, { status, progressPct, stageLabel, attempts, errorMessage, started, completed }) {
+export async function updateJobProgress(jobId, { status, progressPct, stageLabel, attempts, errorMessage, telemetry, started, completed }) {
   const result = await query(
     `UPDATE processing_jobs
      SET status = COALESCE($1, status),
@@ -74,10 +74,11 @@ export async function updateJobProgress(jobId, { status, progressPct, stageLabel
          stage_label = COALESCE($3, stage_label),
          attempts = COALESCE($4, attempts),
          error_message = CASE WHEN $5::boolean THEN $6 ELSE error_message END,
-         started_at = CASE WHEN $7::boolean THEN COALESCE(started_at, NOW()) ELSE started_at END,
-         completed_at = CASE WHEN $8::boolean THEN NOW() ELSE completed_at END,
+         telemetry = CASE WHEN $7::boolean THEN COALESCE(telemetry, '{}'::jsonb) || $8::jsonb ELSE telemetry END,
+         started_at = CASE WHEN $9::boolean THEN COALESCE(started_at, NOW()) ELSE started_at END,
+         completed_at = CASE WHEN $10::boolean THEN NOW() ELSE completed_at END,
          updated_at = NOW()
-     WHERE id = $9
+     WHERE id = $11
      RETURNING ${JOB_COLUMNS}`,
     [
       status ?? null,
@@ -86,6 +87,8 @@ export async function updateJobProgress(jobId, { status, progressPct, stageLabel
       attempts ?? null,
       errorMessage !== undefined,
       errorMessage ?? null,
+      telemetry !== undefined,
+      JSON.stringify(telemetry || {}),
       Boolean(started),
       Boolean(completed),
       jobId,
@@ -124,7 +127,7 @@ export async function listJobsForMeeting(meetingId, workspaceId) {
 export async function listWorkspaceJobs(workspaceId, limit = 50) {
   const result = await query(
     `SELECT j.id, j.workspace_id, j.meeting_id, j.job_type, j.status, j.progress_pct,
-            j.stage_label, j.attempts, j.error_message, j.started_at, j.completed_at, j.created_at,
+            j.stage_label, j.attempts, j.error_message, j.telemetry, j.started_at, j.completed_at, j.created_at,
             m.title AS meeting_title
      FROM processing_jobs j
      LEFT JOIN meetings m ON m.id = j.meeting_id
@@ -143,7 +146,7 @@ export async function cancelJob(jobId, workspaceId) {
          stage_label = 'Cancellation requested',
          completed_at = NOW(),
          updated_at = NOW()
-     WHERE id = $1 AND workspace_id = $2 AND status IN ('queued', 'active', 'processing')
+     WHERE id = $1 AND workspace_id = $2 AND status IN ('queued', 'active', 'processing', 'paused')
      RETURNING ${JOB_COLUMNS}`,
     [jobId, workspaceId],
   );

@@ -33,8 +33,8 @@ export async function cancelJob(req, res) {
 export async function retryJob(req, res) {
   const job = await jobModel.findJobInWorkspace(req.params.jobId, req.workspace.id);
   if (!job) throw httpError(404, 'Processing job not found.');
-  if (!['failed', 'cancelled'].includes(job.status)) {
-    throw httpError(409, 'Only failed or cancelled jobs can be retried.');
+  if (!['failed', 'cancelled', 'paused'].includes(job.status)) {
+    throw httpError(409, 'Only failed, paused, or cancelled jobs can be retried or resumed.');
   }
   const { job: retried } = await enqueueBackgroundJob({
     workspaceId: job.workspace_id,
@@ -104,8 +104,8 @@ export async function streamMeetingEvents(req, res) {
   };
 
   const enrichedJobs = mapRows(jobs).map((j) => {
-    const telemetry = getLatestJobTelemetry(j.id);
-    return telemetry ? { ...j, telemetry } : j;
+    const telemetry = getLatestJobTelemetry(j.id) || j.telemetry;
+    return telemetry && Object.keys(telemetry).length ? { ...j, telemetry } : j;
   });
   send('snapshot', { meetingId, jobs: enrichedJobs });
 

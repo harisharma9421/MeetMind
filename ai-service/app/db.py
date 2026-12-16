@@ -38,3 +38,15 @@ def fetch_all(sql, params=()):
 def fetch_one(sql, params=()):
     rows = fetch_all(sql, params)
     return rows[0] if rows else None
+
+
+def execute(sql, params=()):
+    try:
+        with _connect() as connection:
+            with connection.cursor() as cursor:
+                cursor.execute(sql, params)
+                return cursor.rowcount
+    except ServiceError:
+        raise
+    except psycopg2.Error as exc:
+        raise ServiceError(f"Database write failed: {exc}", 503) from exc

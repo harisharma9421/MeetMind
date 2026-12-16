@@ -311,7 +311,7 @@ export async function transcribe(req, res) {
   const qualityMode = ['fast', 'balanced', 'high_accuracy'].includes(req.body?.qualityMode)
     ? req.body.qualityMode
     : 'balanced';
-  const speakerMode = ['auto', 'single', 'multi'].includes(req.body?.speakerMode)
+  const speakerMode = ['auto', 'single', 'multi', 'exact', 'range'].includes(req.body?.speakerMode)
     ? req.body.speakerMode
     : 'auto';
   const defaultDiarize = speakerMode === 'single' ? true : (qualityMode === 'fast' ? false : true);
@@ -331,6 +331,13 @@ export async function transcribe(req, res) {
     maxSpeakers: req.body?.maxSpeakers ? Number(req.body.maxSpeakers) : undefined,
     wordTimestamps: req.body?.wordTimestamps === undefined ? undefined : Boolean(req.body.wordTimestamps),
   };
+
+  await meetingModel.updateDiarizationState(locked.id, {
+    speakerMode,
+    expectedSpeakers: options.expectedSpeakers ?? null,
+    minSpeakers: options.minSpeakers ?? null,
+    maxSpeakers: options.maxSpeakers ?? null,
+  });
 
   let enqueued;
   try {
@@ -364,7 +371,7 @@ export async function diarizeMeeting(req, res) {
     throw httpError(409, 'Transcribe the recording first before running speaker diarization.');
   }
 
-  const speakerMode = ['auto', 'single', 'multi'].includes(req.body?.speakerMode)
+  const speakerMode = ['auto', 'single', 'multi', 'exact', 'range'].includes(req.body?.speakerMode)
     ? req.body.speakerMode
     : 'auto';
   const expectedSpeakers = speakerMode === 'single'
@@ -372,6 +379,15 @@ export async function diarizeMeeting(req, res) {
     : (req.body?.expectedSpeakers ? Number(req.body.expectedSpeakers) : undefined);
   const minSpeakers = req.body?.minSpeakers ? Number(req.body.minSpeakers) : undefined;
   const maxSpeakers = req.body?.maxSpeakers ? Number(req.body.maxSpeakers) : undefined;
+
+  await meetingModel.updateDiarizationState(meeting.id, {
+    speakerMode,
+    expectedSpeakers: expectedSpeakers ?? null,
+    minSpeakers: minSpeakers ?? null,
+    maxSpeakers: maxSpeakers ?? null,
+    status: 'pending',
+    error: null,
+  });
 
   const enqueued = await enqueueBackgroundJob({
     workspaceId: meeting.workspace_id,
@@ -382,10 +398,11 @@ export async function diarizeMeeting(req, res) {
     payload: { options: { speakerMode, expectedSpeakers, minSpeakers, maxSpeakers } },
   });
 
+  const updated = await meetingModel.findAccessible(meeting.id, req.workspace.id, req.user.id);
   res.status(202).json({
-    message: 'Speaker diarization queued.',
+    message: 'Speaker identification queued.',
     job: toCamel(enqueued.job),
-    ...await meetingPayload(meeting),
+    ...await meetingPayload(updated || meeting),
   });
 }
 

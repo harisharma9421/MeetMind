@@ -4,6 +4,7 @@ from fastapi import APIRouter
 from app.config import settings
 from app.services.audio_decoder import decoder_capabilities
 from app.services.diarization_service import diarization_status
+from app.services.groq_manager import groq_manager
 from app.services.whisper_service import whisper_runtime_status
 
 router = APIRouter()
@@ -26,6 +27,7 @@ def health():
         "status": "ok",
         "groqConfigured": bool(settings.groq_api_key),
         "groqModel": settings.groq_model,
+        "groqMetrics": groq_manager.snapshot(),
         "embeddingModel": settings.embedding_model,
         "whisperModel": settings.whisper_model,
         "whisper": whisper,

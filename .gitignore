@@ -9,6 +9,7 @@ backend/uploads/*
 ai-service/.venv/
 ai-service/venv/
 ai-service/chroma_data/
+chroma_data/
 ai-service/temp/
 ai-service/__pycache__/
 **/__pycache__/

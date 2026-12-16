@@ -61,11 +61,18 @@ function normalizeAnalysis(analysis) {
   return {
     shortSummary: clip(analysis.shortSummary || analysis.short_summary, 4000) || NOT_SPECIFIED,
     detailedSummary: clip(analysis.detailedSummary || analysis.detailed_summary, 12000) || NOT_SPECIFIED,
+    executiveSummary: clip(analysis.executiveSummary || analysis.shortSummary, 4000) || NOT_SPECIFIED,
     discussionPoints: asStringList(analysis.discussionPoints || analysis.discussion_points),
     decisions: asStringList(analysis.decisions),
     problems: asStringList(analysis.problems),
     futurePlans: asStringList(analysis.futurePlans || analysis.future_plans),
     keyTakeaways: asStringList(analysis.keyTakeaways || analysis.key_takeaways),
+    topics: asStringList(analysis.topics),
+    openQuestions: asStringList(analysis.openQuestions || analysis.open_questions),
+    commitments: asStringList(analysis.commitments),
+    followUps: asStringList(analysis.followUps || analysis.follow_ups),
+    modelName: analysis.metrics?.reduceModel || null,
+    promptVersion: 'v2.1',
     truncated: Boolean(analysis.truncated),
   };
 }
@@ -329,31 +336,64 @@ export async function executeJobRecord(job, attemptsMade = 0) {
       }
 
       if (!diarization.available || !Array.isArray(diarization.turns) || diarization.turns.length === 0) {
-        await reportStage(job, {
-          status: 'completed',
-          stage: 'completed',
-          progress: 100,
-          message: diarization.reason || 'Speaker diarization unavailable; transcript preserved.',
-          telemetry: { indeterminate: false, speakerCount: 0 },
+        const dStatus = diarization.status === 'failed' ? 'failed' : 'unavailable';
+        const dReason = diarization.reason || 'Speaker diarization unavailable; transcript preserved.';
+        await meetingModel.updateDiarizationState(meetingId, {
+          status: dStatus,
+          error: dReason,
+          speakerCountRaw: diarization.speakerCountRaw ?? 0,
         });
-        return { ok: true, available: false };
+        await reportStage(job, {
+          status: dStatus === 'failed' ? 'failed' : 'completed',
+          stage: dStatus === 'failed' ? 'failed' : 'unavailable',
+          progress: 100,
+          message: dReason,
+          errorMessage: dStatus === 'failed' ? dReason : undefined,
+          telemetry: {
+            indeterminate: false,
+            speakerCount: 0,
+            speakerCountRaw: 0,
+            diarizationStatus: dStatus,
+            speakerMode: payload.options?.speakerMode || 'auto',
+          },
+        });
+        return { ok: dStatus !== 'failed', available: false, status: dStatus };
       }
 
+      const rawSpeakerCount = diarization.speakerCountRaw ?? diarization.speakerCount ?? 0;
       await reportStage(job, {
         stage: 'aligning_speakers',
         progress: 80,
-        message: `Aligning ${diarization.speakerCount} speakers with transcript segments`,
-        telemetry: { indeterminate: false, speakerCount: diarization.speakerCount },
+        message: `Aligning ${diarization.speakerCount} speaker${diarization.speakerCount === 1 ? '' : 's'} with transcript segments`,
+        telemetry: {
+          indeterminate: false,
+          speakerCount: diarization.speakerCount,
+          speakerCountRaw: rawSpeakerCount,
+          engine: diarization.engine,
+          speakerMode: diarization.speakerMode || payload.options?.speakerMode || 'auto',
+        },
       });
 
-      await meetingModel.applySpeakerTurns(meetingId, diarization.turns);
+      const applied = await meetingModel.applySpeakerTurns(meetingId, diarization.turns, {
+        status: diarization.status || 'completed',
+        error: null,
+        speakerCountRaw: rawSpeakerCount,
+      });
 
       await reportStage(job, {
         status: 'completed',
         stage: 'completed',
         progress: 100,
-        message: `Identified ${diarization.speakerCount} speaker${diarization.speakerCount === 1 ? '' : 's'}`,
-        telemetry: { indeterminate: false, speakerCount: diarization.speakerCount },
+        message: `Identified ${applied.speakerCount} speaker${applied.speakerCount === 1 ? '' : 's'} (${diarization.engine || 'diarizer'})`,
+        telemetry: {
+          indeterminate: false,
+          speakerCount: applied.speakerCount,
+          speakerCountRaw: rawSpeakerCount,
+          engine: diarization.engine,
+          diarizationStatus: diarization.status || 'completed',
+          speakerMode: diarization.speakerMode || payload.options?.speakerMode || 'auto',
+          latencySeconds: diarization.latencySeconds,
+        },
       });
 
       await enqueueBackgroundJob({
@@ -366,7 +406,7 @@ export async function executeJobRecord(job, attemptsMade = 0) {
       }).catch((err) => {
         console.warn('Post-diarization indexing warning:', err.message);
       });
-      return { ok: true, speakerCount: diarization.speakerCount };
+      return { ok: true, speakerCount: applied.speakerCount };
     }
 
     if (job.job_type === 'summarization') {
@@ -374,22 +414,108 @@ export async function executeJobRecord(job, attemptsMade = 0) {
       if (!meeting) throw new Error('Meeting not found for summarization.');
 
       await reportStage(job, {
-        stage: 'summarization',
-        progress: 35,
-        message: 'Analyzing transcript with Groq LLM',
+        stage: 'preparing_transcript',
+        progress: 5,
+        message: 'Preparing transcript and checking summarization checkpoints',
         attempts: attemptsMade,
+        telemetry: { indeterminate: true },
       });
 
-      const analysis = await aiClient.summarizeMeeting(meetingId, meeting.user_id);
-      if (await isCancelled(job.id)) {
-        await meetingModel.finishProcessing(meetingId, 'transcribed', 'Summarization cancelled.', null);
+      const abortController = new AbortController();
+      registerJobAbortController(job.id, abortController);
+      let lastDbSyncAt = 0;
+      let lastStage = '';
+      let lastPct = 5;
+      let analysis;
+
+      try {
+        analysis = await aiClient.summarizeMeetingStream(
+          meetingId,
+          meeting.user_id,
+          {
+            jobId: job.id,
+            abortSignal: abortController.signal,
+            onProgress: async (evt) => {
+              const stage = evt.stage || 'summarizing_excerpts';
+              const progress = Number.isFinite(evt.progress) ? Math.min(96, Math.max(5, Math.round(evt.progress))) : lastPct;
+              lastPct = progress;
+              const telemetry = {
+                strategy: evt.strategy,
+                model: evt.model,
+                wordCount: evt.wordCount,
+                totalChunks: evt.totalChunks,
+                completedChunks: evt.completedChunks,
+                cachedChunks: evt.cachedChunks,
+                activeChunks: evt.activeChunks,
+                failedChunks: evt.failedChunks,
+                retryAfterSeconds: evt.retryAfterSeconds,
+                estimatedAvailableTokens: evt.estimatedAvailableTokens,
+                elapsedSeconds: evt.elapsedSeconds,
+                etaSeconds: evt.etaSeconds,
+                indeterminate: stage === 'waiting_for_api_capacity' || stage === 'retrying_rate_limited',
+              };
+
+              publishJobEvent({
+                jobId: job.id,
+                meetingId,
+                workspaceId: job.workspace_id,
+                jobType: job.job_type,
+                status: 'processing',
+                stage,
+                progress,
+                message: evt.message || stage,
+                ...telemetry,
+              });
+
+              const now = Date.now();
+              if (stage !== lastStage || now - lastDbSyncAt >= 1200) {
+                lastStage = stage;
+                lastDbSyncAt = now;
+                await jobModel.updateJobProgress(job.id, {
+                  status: 'processing',
+                  progressPct: progress,
+                  stageLabel: evt.message || stage,
+                  attempts: attemptsMade,
+                  telemetry,
+                  started: true,
+                });
+              }
+            },
+          },
+        );
+      } finally {
+        clearJobAbortController(job.id);
+      }
+
+      if (analysis?.paused) {
+        const pauseMsg = analysis.detail || 'Groq daily quota exhausted. Completed excerpts are saved; resume later.';
+        await meetingModel.finishProcessing(meetingId, 'transcribed', null, meeting.index_error);
+        await reportStage(job, {
+          status: 'paused',
+          stage: 'paused',
+          progress: lastPct,
+          message: pauseMsg,
+          telemetry: { indeterminate: false, paused: true },
+        });
+        return { paused: true, message: pauseMsg };
+      }
+
+      if (analysis?.cancelled || await isCancelled(job.id)) {
+        await meetingModel.finishProcessing(meetingId, 'transcribed', 'Summarization cancelled. Completed excerpts preserved.', null);
+        await reportStage(job, {
+          status: 'cancelled',
+          stage: 'cancelled',
+          progress: lastPct,
+          message: 'Summarization cancelled (checkpoints preserved)',
+        });
         return { cancelled: true };
       }
 
       await reportStage(job, {
         stage: 'persisting_intelligence',
-        progress: 85,
+        progress: 96,
         message: 'Saving structured summary and reviewable action items',
+        telemetry: analysis.metrics || {},
       });
 
       await meetingModel.saveAnalysis(meetingId, normalizeAnalysis(analysis), normalizeActionItems(analysis.actionItems));
@@ -399,6 +525,7 @@ export async function executeJobRecord(job, attemptsMade = 0) {
         stage: 'completed',
         progress: 100,
         message: 'AI summary and action items ready for review',
+        telemetry: { ...(analysis.metrics || {}), indeterminate: false },
       });
 
       if (job.requested_by) {

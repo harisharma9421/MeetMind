@@ -7,6 +7,7 @@ from app.errors import ServiceError
 from app.prompts.assistant import ASSISTANT_SYSTEM
 from app.agents.tools import ToolContext, build_tools
 from app.rag.store import search_meetings
+from app.services.groq_manager import estimate_messages_tokens, groq_manager
 from app.services.llm_service import build_llm
 from app.services.text_utils import content_to_text, iso_date
 
@@ -92,7 +93,13 @@ def answer_question(user_id, message, history):
 
     tool_was_used = False
     for _ in range(4):
-        response = llm.invoke(messages)
+        est = estimate_messages_tokens(messages, expected_completion_tokens=600)
+        call_res = groq_manager.execute(
+            lambda: llm.invoke(messages),
+            estimated_tokens=est,
+            priority=1,
+        )
+        response = call_res["response"]
         calls = getattr(response, "tool_calls", None) or []
         if not calls:
             answer = content_to_text(response.content)
@@ -112,10 +119,15 @@ def answer_question(user_id, message, history):
                     result = f"The function could not be completed: {exc}"
             messages.append(ToolMessage(content=str(result)[:8000], tool_call_id=call.get("id") or name))
     else:
-        final = build_llm(temperature=0.2).invoke(messages + [
+        final_msgs = messages + [
             HumanMessage(content="Answer now using only the function results already in this conversation."),
-        ])
-        answer = content_to_text(final.content)
+        ]
+        final_res = groq_manager.execute(
+            lambda: build_llm(temperature=0.2).invoke(final_msgs),
+            estimated_tokens=estimate_messages_tokens(final_msgs, expected_completion_tokens=600),
+            priority=1,
+        )
+        answer = content_to_text(final_res["response"].content)
 
     if not tool_was_used and use_retrieval and "No transcript excerpts" in retrieved:
         answer = "I could not find that in your saved meetings."

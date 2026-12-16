@@ -14,6 +14,7 @@ import { useToast } from '../components/ui/Toast';
 const STATUS_BADGES = {
   queued: 'bg-amber-50 text-amber-700 border-amber-200',
   processing: 'bg-indigo-50 text-indigo-700 border-indigo-200',
+  paused: 'bg-amber-50 text-amber-800 border-amber-300',
   completed: 'bg-emerald-50 text-emerald-700 border-emerald-200',
   failed: 'bg-rose-50 text-rose-700 border-rose-200',
   cancelled: 'bg-slate-100 text-slate-600 border-slate-200',
@@ -128,11 +129,17 @@ export function JobsPage() {
                       </span>
                     </td>
                     <td className="py-3 px-4">
-                      <div className="flex items-center gap-2">
+                      <div className="flex items-center gap-2 flex-wrap">
                         <span className="text-slate-700">{job.stageLabel || '-'}</span>
                         {typeof job.progressPct === 'number' && (
                           <span className="font-mono-metric text-[11px] text-slate-500">({job.progressPct}%)</span>
                         )}
+                        {job.telemetry?.totalChunks ? (
+                          <span className="font-mono-metric text-[10px] px-1.5 py-0.5 rounded bg-slate-100 text-slate-600">
+                            {job.telemetry.completedChunks ?? 0}/{job.telemetry.totalChunks} chunks
+                            {job.telemetry.cachedChunks ? ` · ${job.telemetry.cachedChunks} cached` : ''}
+                          </span>
+                        ) : null}
                       </div>
                       {job.errorMessage && (
                         <p className="text-[11px] text-rose-600 mt-0.5 max-w-md truncate" title={job.errorMessage}>
@@ -152,14 +159,14 @@ export function JobsPage() {
                           <Square size={12} /> Cancel
                         </Button>
                       )}
-                      {canEdit && ['failed', 'cancelled'].includes(job.status) && (
+                      {canEdit && ['failed', 'cancelled', 'paused'].includes(job.status) && (
                         <Button
                           variant="secondary"
                           size="sm"
                           disabled={busyId === job.id}
                           onClick={() => retryJob(job.id)}
                         >
-                          <RotateCcw size={12} /> Retry
+                          <RotateCcw size={12} /> {job.status === 'paused' ? 'Resume' : 'Retry'}
                         </Button>
                       )}
                     </td>
