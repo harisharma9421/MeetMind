@@ -5,17 +5,11 @@ import {
   AudioLines,
   BarChart3,
   Bell,
-  BookOpen,
   CalendarDays,
   Check,
-  ChevronDown,
-  ChevronRight,
   ChevronsUpDown,
   Cpu,
-  Database,
   FileText,
-  FlaskConical,
-  FolderKanban,
   Kanban,
   LayoutDashboard,
   ListTodo,
@@ -50,15 +44,9 @@ const PRIMARY_NAV_ITEMS = [
   { to: '/analytics', label: 'Analytics', icon: BarChart3 },
 ];
 
-const PROJECT_CHILD_ITEMS = [
-  { to: '/knowledge-base', label: 'Knowledge Base', icon: BookOpen },
-  { to: '/evaluations', label: 'AI Evals', icon: FlaskConical },
-  { to: '/datasets', label: 'Datasets', icon: Database },
+const SECONDARY_NAV_ITEMS = [
   { to: '/jobs', label: 'Background Jobs', icon: Cpu },
   { to: '/system-health', label: 'System Health', icon: Activity },
-];
-
-const SECONDARY_NAV_ITEMS = [
   { to: '/team', label: 'Team', icon: Users },
   { to: '/notifications', label: 'Notifications', icon: Bell, badgeKey: 'notifications' },
   { to: '/settings', label: 'Settings', icon: Settings },
@@ -66,8 +54,6 @@ const SECONDARY_NAV_ITEMS = [
 
 const ALL_NAV_ITEMS = [
   ...PRIMARY_NAV_ITEMS,
-  { to: '/project', label: 'Project' },
-  ...PROJECT_CHILD_ITEMS,
   ...SECONDARY_NAV_ITEMS,
 ];
 
@@ -79,42 +65,12 @@ export function AppShell({ children }) {
   const navigate = useNavigate();
 
   const [sidebarOpen, setSidebarOpen] = useState(false);
-  const [projectOpen, setProjectOpen] = useState(() => {
-    try {
-      const saved = localStorage.getItem('meetmind_project_nav_open');
-      return saved === null ? false : saved === 'true';
-    } catch {
-      return false;
-    }
-  });
   const [wsMenuOpen, setWsMenuOpen] = useState(false);
   const [creatingWs, setCreatingWs] = useState(false);
   const [wsName, setWsName] = useState('');
   const [wsBusy, setWsBusy] = useState(false);
   const [searchQuery, setSearchQuery] = useState('');
   const searchRef = useRef(null);
-
-  const isProjectChildActive =
-    location.pathname === '/project' ||
-    PROJECT_CHILD_ITEMS.some((item) => location.pathname === item.to);
-
-  useEffect(() => {
-    if (isProjectChildActive) {
-      setProjectOpen(true);
-    }
-  }, [isProjectChildActive]);
-
-  function toggleProjectGroup() {
-    setProjectOpen((prev) => {
-      const next = !prev;
-      try {
-        localStorage.setItem('meetmind_project_nav_open', String(next));
-      } catch {
-        // Ignore storage error
-      }
-      return next;
-    });
-  }
 
   useEffect(() => {
     const onKey = (e) => {
@@ -275,64 +231,7 @@ export function AppShell({ children }) {
             </NavLink>
           ))}
 
-          {/* Collapsible Project Group */}
-          <div className="pt-2 mt-2 border-t border-slate-100">
-            <div
-              className={`flex items-center justify-between rounded-lg transition-colors duration-150 ${
-                location.pathname === '/project'
-                  ? 'bg-indigo-50 text-indigo-700'
-                  : isProjectChildActive
-                    ? 'text-indigo-700 bg-indigo-50/40'
-                    : 'text-slate-600 hover:bg-slate-100/80 hover:text-slate-900'
-              }`}
-            >
-              <NavLink
-                to="/project"
-                onClick={() => {
-                  setSidebarOpen(false);
-                  if (!projectOpen) toggleProjectGroup();
-                }}
-                className="flex-1 flex items-center gap-2.5 px-2.5 py-2 text-[13px] font-medium min-w-0"
-              >
-                <FolderKanban size={17} strokeWidth={1.85} className="shrink-0" />
-                <span className="truncate">Project</span>
-              </NavLink>
-              <button
-                type="button"
-                onClick={toggleProjectGroup}
-                aria-expanded={projectOpen}
-                aria-controls="sidebar-project-group"
-                aria-label={projectOpen ? 'Collapse Project section' : 'Expand Project section'}
-                className="p-2 text-slate-400 hover:text-slate-700 cursor-pointer shrink-0"
-              >
-                {projectOpen ? <ChevronDown size={15} /> : <ChevronRight size={15} />}
-              </button>
-            </div>
-
-            {projectOpen && (
-              <div id="sidebar-project-group" className="mt-0.5 space-y-0.5 pl-4 border-l border-slate-200/80 ml-4">
-                {PROJECT_CHILD_ITEMS.map(({ to, label, icon: Icon }) => (
-                  <NavLink
-                    key={to}
-                    to={to}
-                    onClick={() => setSidebarOpen(false)}
-                    className={({ isActive }) =>
-                      `flex items-center gap-2.5 px-2.5 py-1.5 rounded-lg text-[12.5px] transition-colors duration-150 ${
-                        isActive
-                          ? 'bg-indigo-50 text-indigo-700 font-semibold'
-                          : 'text-slate-600 hover:bg-slate-100/80 hover:text-slate-900 font-medium'
-                      }`
-                    }
-                  >
-                    <Icon size={15} strokeWidth={1.85} className="shrink-0" />
-                    <span className="truncate">{label}</span>
-                  </NavLink>
-                ))}
-              </div>
-            )}
-          </div>
-
-          {/* Secondary Workspace & Account Navigation */}
+          {/* Secondary Workspace, Jobs, Health & Account Navigation */}
           <div className="pt-2 mt-2 border-t border-slate-100 space-y-0.5">
             {SECONDARY_NAV_ITEMS.map(({ to, label, icon: Icon, badgeKey }) => (
               <NavLink

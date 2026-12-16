@@ -15,11 +15,7 @@ import { AssistantPage } from './pages/AssistantPage';
 import { TasksPage } from './pages/TasksPage';
 import { AnalyticsPage } from './pages/AnalyticsPage';
 import { ReportsPage } from './pages/ReportsPage';
-import { KnowledgeBasePage } from './pages/KnowledgeBasePage';
-import { EvaluationsPage } from './pages/EvaluationsPage';
 import { JobsPage } from './pages/JobsPage';
-import { DatasetsPage } from './pages/DatasetsPage';
-import { ProjectOverviewPage } from './pages/ProjectOverviewPage';
 import { TeamPage } from './pages/TeamPage';
 import { NotificationsPage } from './pages/NotificationsPage';
 import { SettingsPage } from './pages/SettingsPage';
@@ -71,10 +67,6 @@ function AppRoutes() {
                   <Route path="/calendar" element={<TasksPage initialView="calendar" />} />
                   <Route path="/analytics" element={<AnalyticsPage />} />
                   <Route path="/reports" element={<ReportsPage />} />
-                  <Route path="/project" element={<ProjectOverviewPage />} />
-                  <Route path="/knowledge-base" element={<KnowledgeBasePage />} />
-                  <Route path="/evaluations" element={<EvaluationsPage />} />
-                  <Route path="/datasets" element={<DatasetsPage />} />
                   <Route path="/jobs" element={<JobsPage />} />
                   <Route path="/team" element={<TeamPage />} />
                   <Route path="/notifications" element={<NotificationsPage />} />
