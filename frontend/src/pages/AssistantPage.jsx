@@ -7,6 +7,7 @@ import { dateLabel } from '../utils/format';
 import { Button } from '../components/ui/Button';
 import { Card, PageHeader } from '../components/ui/Card';
 import { ErrorState } from '../components/ui/ErrorState';
+import { MarkdownMessage } from '../components/ui/MarkdownMessage';
 
 export function AssistantPage() {
   const { activeWorkspaceId } = useWorkspace();
@@ -217,15 +218,15 @@ export function AssistantPage() {
                         <Sparkles size={13} />
                       </span>
                     )}
-                    <div className="max-w-[82%] space-y-2">
+                    <div className="max-w-[85%] space-y-2">
                       <div
-                        className={`rounded-2xl px-4 py-3 text-xs leading-relaxed whitespace-pre-wrap ${
+                        className={`rounded-2xl px-4 py-3 text-xs leading-relaxed ${
                           m.role === 'user'
-                            ? 'bg-indigo-600 text-white rounded-tr-xs'
-                            : 'bg-slate-100 text-slate-800 rounded-tl-xs'
+                            ? 'bg-indigo-600 text-white rounded-tr-xs whitespace-pre-wrap'
+                            : 'bg-slate-50 border border-slate-200/80 text-slate-800 rounded-tl-xs'
                         }`}
                       >
-                        {m.message}
+                        {m.role === 'assistant' ? <MarkdownMessage content={m.message} /> : m.message}
                       </div>
                       {m.role === 'assistant' && m.sources?.length > 0 && (
                         <div className="flex flex-wrap items-center gap-1.5">
